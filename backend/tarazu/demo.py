@@ -17,13 +17,13 @@ def _ev(jid, kid, et, value, unit="g", phi="0.925", u="0.002", uphi="0", doc="",
 
 
 def seed_demo(store: Store) -> dict:
-    if any(p["name"].endswith("(demo)") for p in store.parties()):
+    if any(j["simulated"] for j in store.jobs()):
         return {"seeded": False, "message": "Demo workshop already exists"}
-    jw = store.add_party("Mehra Jewellers (demo)", "jeweller", "J-01")
-    k1 = store.add_party("Karigar K-01 (demo)", "karigar", "K-01")
-    k2 = store.add_party("Karigar K-02 (demo)", "karigar", "K-02")
-    store.add_instrument("Scale A, 0.001 g (demo)", 1000, 2000, "entered by hand")
-    store.add_instrument("Scale B, 0.001 g (demo)", 1000, 2000, "entered by hand")
+    jw = store.add_party("Mehra Jewellers (demo)", "jeweller", "J-01", simulated=True)
+    k1 = store.add_party("Karigar K-01 (demo)", "karigar", "K-01", simulated=True)
+    k2 = store.add_party("Karigar K-02 (demo)", "karigar", "K-02", simulated=True)
+    store.add_instrument("Scale A, 0.001 g (demo)", 1000, 2000, "entered by hand", simulated=True)
+    store.add_instrument("Scale B, 0.001 g (demo)", 1000, 2000, "entered by hand", simulated=True)
     out = []
 
     def job(title, kid, metal="silver", phi="0.925", wmin="0", wmax="0", pieces=0, events=()):

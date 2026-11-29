@@ -46,7 +46,8 @@ async def handle(method, path, query, headers, body):
     return out["status"], out["headers"], bytes(out["body"])
 `;
 
-let py, handle, saveTimer;
+let py, handle;
+let requests = Promise.resolve();
 
 function persist(populate) {
   return new Promise((ok, fail) => py.FS.syncfs(populate, err => (err ? fail(err) : ok())));
@@ -82,19 +83,18 @@ async function boot() {
 const ready = boot();
 ready.then(info => postMessage({ ready: true, ...info })).catch(e => postMessage({ bootError: String(e && e.message || e) }));
 
-self.onmessage = async ({ data: m }) => {
+self.onmessage = ({ data }) => { requests = requests.then(() => runRequest(data)); };
+
+async function runRequest(m) {
   try {
     await ready;
     const res = await handle(m.method, m.path, m.query, py.toPy(m.headers), m.body ? py.toPy(new Uint8Array(m.body)) : null);
     const [status, headers, body] = res.toJs();
     res.destroy();
     const buf = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+    if (m.method !== "GET" && status < 400) await persist(false);
     postMessage({ id: m.id, status, headers, body: buf }, [buf]);
-    if (m.method !== "GET" && status < 400) {
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => persist(false).catch(() => {}), 250);
-    }
   } catch (e) {
     postMessage({ id: m.id, error: String(e && e.message || e) });
   }
-};
+}

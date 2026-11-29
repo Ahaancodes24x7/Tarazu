@@ -24,7 +24,8 @@ def ws(tmp_path_factory):
 
 def test_bound_rule_matches_protocol():
     r = bound(10_000_000, [10_000_400, 10_000_600, 9_999_800, 10_000_200, 10_000_500], readability_ug=1000)
-    assert r["u_mass_ug"] == max(int(abs(r["bias_ug"]) + 3 * r["sd_ug"]), r["max_dev_ug"], 1000)
+    assert r["u_mass_ug"] == max(r["max_dev_ug"], 1000)
+    assert r["coverage_lower95"] == pytest.approx(0.05 ** (1 / r["n"]))
 
 
 def test_instrument_study_flags_thin_data():

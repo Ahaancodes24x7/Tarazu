@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Optional
 
 from .explain import Edit, Explanation
@@ -185,20 +185,30 @@ class StepAdvice:
 
 def advise(survivors: list[Explanation], checks: list[Check], asked: set[str],
            threshold: float = 0.9, budget_checks: int = 8, budget_minutes: float = 120,
-           spent_minutes: float = 0.0) -> StepAdvice:
+           spent_minutes: float = 0.0, *, complete: bool = True) -> StepAdvice:
     survivors = [x for x in survivors if not x.last_resort]
     if not survivors:
         return StepAdvice("unexplained", None, None, survivors=[])
     renormalise(survivors)
     best = max(survivors, key=lambda x: x.prob)
-    if best.prob >= threshold:
-        # Confident, but still offer the cheapest check that would confirm it.
-        conf = [c for c in checks if c.check_id not in asked
-                and outcome(c, best.edits) != outcome(c, ())]
-        conf.sort(key=lambda c: (c.cost, c.check_id))
-        return StepAdvice("resolved", best, conf[0] if conf else None, survivors=survivors)
-    if len(asked) >= budget_checks:
+    if len(asked) >= budget_checks and len(survivors) > 1:
         return StepAdvice("abstain", best, None, survivors=survivors)
+    if len(survivors) == 1 and best.prob >= threshold:
+        remaining = []
+        for edit in best.edits:
+            confirming = [c for c in checks if outcome(c, (edit,)) != outcome(c, ())
+                          and outcome(c, best.edits) == outcome(c, (edit,))]
+            if any(c.check_id in asked for c in confirming):
+                continue
+            if not confirming:
+                return StepAdvice("abstain", best, None, survivors=survivors)
+            remaining.extend(confirming)
+        if not remaining:
+            return StepAdvice("resolved" if complete else "abstain", best, None, survivors=survivors)
+        affordable = [c for c in remaining if spent_minutes + c.minutes <= budget_minutes]
+        if len(asked) >= budget_checks or not affordable:
+            return StepAdvice("abstain", best, None, survivors=survivors)
+        return StepAdvice("ask", best, min(affordable, key=lambda c: (c.cost, c.check_id)), survivors=survivors)
     ranked = []
     for c in checks:
         if c.check_id in asked or spent_minutes + c.minutes > budget_minutes:
@@ -221,7 +231,7 @@ def apply_outcome(survivors: list[Explanation], check: Check, observed: str) -> 
 # ------------------------------------------------------------------ simulator
 def simulate(explanations: list[Explanation], checks: list[Check], truth: tuple[Edit, ...],
              policy: str = "best", threshold: float = 0.9, budget_checks: int = 8,
-             rng: Optional[random.Random] = None) -> dict:
+             rng: Optional[random.Random] = None, budget_minutes: float = 120, *, complete: bool = True) -> dict:
     """Replay a known fault: the 'world' answers each check from `truth`.
 
     policy: 'best' (information gain per cost), 'fixed' (checklist order),
@@ -229,7 +239,7 @@ def simulate(explanations: list[Explanation], checks: list[Check], truth: tuple[
     generous to them.
     """
     rng = rng or random.Random(0)
-    survivors = renormalise([x for x in explanations if not x.last_resort])
+    survivors = renormalise([replace(x) for x in explanations if not x.last_resort])
     asked: set[str] = set()
     minutes = 0.0
     order = list(checks)
@@ -240,16 +250,15 @@ def simulate(explanations: list[Explanation], checks: list[Check], truth: tuple[
     while True:
         if not survivors:
             return {"status": "unexplained", "checks": len(asked), "minutes": minutes, "best": None}
-        best = max(survivors, key=lambda x: x.prob)
-        if best.prob >= threshold:
-            return {"status": "resolved", "checks": len(asked), "minutes": minutes, "best": best}
-        if len(asked) >= budget_checks:
-            return {"status": "abstain", "checks": len(asked), "minutes": minutes, "best": best}
-        if policy == "best":
-            adv = advise(survivors, checks, asked, threshold, budget_checks, 10 ** 9, minutes)
+        adv = advise(survivors, checks, asked, threshold, budget_checks, budget_minutes, minutes, complete=complete)
+        best = adv.best
+        if adv.status in {"resolved", "abstain"}:
+            return {"status": adv.status, "checks": len(asked), "minutes": minutes, "best": best}
+        if policy == "best" or len(survivors) == 1:
             c = adv.check
         else:
-            c = next((c for c in order if c.check_id not in asked and info_gain(c, survivors) > 1e-9), None)
+            c = next((c for c in order if c.check_id not in asked and minutes + c.minutes <= budget_minutes
+                      and info_gain(c, survivors) > 1e-9), None)
         if c is None:
             return {"status": "abstain", "checks": len(asked), "minutes": minutes, "best": best}
         asked.add(c.check_id)

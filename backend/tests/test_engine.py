@@ -229,8 +229,8 @@ def test_explanations_are_minimal_and_physical():
     for x in res.explanations:
         for e, amt in zip(x.edits, split_effect(x)):
             p = apply_edit_preview(e, amt, eff)
-            if e.hyp == "H4":  # implied fineness stays inside 0.5..1.0
-                assert Decimal("0.5") <= Decimal(p["new_fineness"]) <= 1
+            if e.hyp == "H4":  # fineness is a physical mass fraction
+                assert 0 <= Decimal(p["new_fineness"]) <= 1
             if e.hyp == "H5":  # no negative masses
                 assert p["new_mass_ug"] > 0
             if e.hyp in ("H1", "H2", "H3"):  # cannot add more metal than was issued
@@ -243,7 +243,7 @@ def test_cpsat_agrees_with_bruteforce():
     eff, b = bal(evs, 0, "0.05")
     from tarazu.explain import candidate_edits
     cfg = Config(max_set_size=2)
-    c = candidate_edits(eff, b, cfg)
+    c = candidate_edits(eff, b)
     target = Interval(-b.residual.hi, -b.residual.lo)
     bf = {frozenset(e.key for e in s) for s in minimal_sets_bruteforce(c, target, 2)}
     cp = {frozenset(e.key for e in s) for s in minimal_sets_cpsat(c, target, cfg, limit=10_000, time_limit_s=20)}
@@ -299,3 +299,11 @@ def test_report_numbers_identical_across_languages():
 def test_latency_30_events():
     from tarazu.harness import latency_probe
     assert latency_probe()["under_2s"]
+
+
+def test_percentage_loss_uses_same_issued_mass_as_the_balance():
+    issue = E("i", "ISSUE", "100", phi="1", u="1")
+    returned = E("r", "RETURN_FINISHED", "50", phi="1", u="0")
+    _, balance = bal([issue, returned], "50", "50")
+    assert balance.residual.lo == Decimal(-500_000)
+    assert balance.residual.hi == Decimal(500_000)

@@ -43,6 +43,7 @@ class Event:
     note: str = ""
     void: bool = False  # only meaningful on CORRECTION
     simulated: bool = False
+    correction_fields: str = ""
 
     def __post_init__(self):
         if self.event_type not in EVENT_TYPES:
@@ -53,8 +54,8 @@ class Event:
         object.__setattr__(self, "u_mass_ug", int(self.u_mass_ug))
         if self.mass_ug < 0:
             raise ValueError("Mass cannot be negative; record a CORRECTION instead")
-        if self.u_mass_ug < 0 or self.u_fineness < 0:
-            raise ValueError("Uncertainty half-widths cannot be negative")
+        if self.u_mass_ug < 0 or not ZERO <= self.u_fineness <= ONE:
+            raise ValueError("Mass bounds must be nonnegative and fineness bounds must lie between 0 and 1")
         if not (ZERO <= self.fineness <= ONE):
             raise ValueError("Fineness must lie between 0 and 1 (e.g. 0.925)")
 
@@ -146,7 +147,8 @@ def effective_ledger(events: Iterable[Event]) -> list[EffectiveEvent]:
         base = current[target]
         if e.event_type == "REWEIGH":
             base = replace(base, mass_ug=e.mass_ug, u_mass_ug=e.u_mass_ug,
-                           instrument_id=e.instrument_id or base.instrument_id)
+                           instrument_id=e.instrument_id, value_original=e.value_original,
+                           unit_original=e.unit_original)
         elif e.event_type == "ASSAY":
             base = replace(base, fineness=e.fineness, u_fineness=e.u_fineness,
                            assay_method=e.assay_method or base.assay_method)
@@ -155,14 +157,15 @@ def effective_ledger(events: Iterable[Event]) -> list[EffectiveEvent]:
                 voided[target] = True
             else:
                 changes = {}
+                fields = e.correction_fields.split(",")
                 if e.mass_ug:
                     changes.update(mass_ug=e.mass_ug, value_original=e.value_original,
                                    unit_original=e.unit_original)
-                    if e.u_mass_ug:
+                    if e.u_mass_ug or "u_mass" in fields:
                         changes["u_mass_ug"] = e.u_mass_ug
-                if e.fineness:
+                if e.fineness or "fineness" in fields:
                     changes["fineness"] = e.fineness
-                    if e.u_fineness:
+                    if e.u_fineness or "u_fineness" in fields:
                         changes["u_fineness"] = e.u_fineness
                 if e.pieces:
                     changes["pieces"] = e.pieces
@@ -199,6 +202,7 @@ class Balance:
     out_interval: Interval
     verdict: str  # "balanced" | "unaccounted" | "surplus"
     per_event: list[dict] = field(default_factory=list)
+    raw_interval: Optional[Interval] = None
 
     @property
     def excess(self) -> Decimal:
@@ -214,9 +218,8 @@ def compute_balance(eff: list[EffectiveEvent], loss_min_pct=0, loss_max_pct=0,
                     loss_abs_ug: Optional[Interval] = None) -> Balance:
     """Interval residual R = F_in - F_out + F_deduct - L, with L in an authorised band.
 
-    The band is a percentage of the issued fine metal (point value) unless an
-    absolute band is given. Zero inside R means the gap can be noise or
-    authorised loss.
+    Percentage loss and issued fine metal use the same uncertain mass.
+    Zero inside R means the readings and authorised loss allow the ledger to close.
     """
     fin = fout = fded = ZERO
     iin = Interval(ZERO, ZERO)
@@ -241,16 +244,23 @@ def compute_balance(eff: list[EffectiveEvent], loss_min_pct=0, loss_max_pct=0,
             ided = ided + fi
         per.append({"event_id": ee.id, "kind": ee.kind, "fine_ug": str(fp),
                     "fine_lo": str(fi.lo), "fine_hi": str(fi.hi), "voided": False})
+    raw_i = iin + ided - iout
     if loss_abs_ug is not None:
         band = loss_abs_ug
+        r = raw_i - band
     else:
-        band = Interval(fin * to_decimal(loss_min_pct) / 100, fin * to_decimal(loss_max_pct) / 100)
+        lo, hi = to_decimal(loss_min_pct) / 100, to_decimal(loss_max_pct) / 100
+        if not ZERO <= lo <= hi <= ONE:
+            raise ValueError("Wastage bounds must be ordered and between 0 and 100 percent")
+        band = Interval(fin * lo, fin * hi)
+        # Issued fine mass also sets the permitted loss. Use the same value in both terms.
+        net_issued = Interval(iin.lo * (ONE - hi), iin.hi * (ONE - lo))
+        r = net_issued + ided - iout
     raw = fin - fout + fded
-    r = (iin + ided) - iout - band
     if r.contains(0):
         verdict = "balanced"
     elif r.lo > 0:
         verdict = "unaccounted"
     else:
         verdict = "surplus"
-    return Balance(fin, fout, fded, raw, band, r, iin, iout, verdict, per)
+    return Balance(fin, fout, fded, raw, band, r, iin, iout, verdict, per, raw_i)

@@ -66,7 +66,7 @@ Every simulated file and result is labelled SIMULATED.
 | Sheet | One row per | Filled by |
 |---|---|---|
 | `runs.csv` | Run: session, date, operator, phase, task, agreed wastage, expected pieces | Analyst |
-| `records.csv` | Slip line, exactly as written: type, value, unit, fineness, scale, assay method | Analyst, from the slips |
+| `records.csv` | Slip line, exactly as written: type, value, unit, fineness, calibrated scale, assay method, fineness uncertainty bound | Analyst, from the slips |
 | `ground_truth.csv` | Run: true fine metal not recovered, from the sealed ground-truth sheet | Third person (never shown to the analyst) |
 | `instrument_readings.csv` | Reading of a check weight | Analyst |
 | `costs.csv` | Rating of a check by one person | Jeweller and karigar, separately |
@@ -74,7 +74,7 @@ Every simulated file and result is labelled SIMULATED.
 | `joint_review.csv` | Answer from one person about one case | Session lead |
 | `consent_log.csv`, `payment_log.csv`, `data_ledger.csv` | Person, payment, data source | You |
 
-Event types in `records.csv` are `ISSUE`, `ALLOY_ADD`, `RETURN_FINISHED`, `RETURN_SCRAP`, `WIP_HOLD` and `STONE_SET`. Units can be `g`, `mg`, `tola`, `masha` or `ratti`, and the value is entered exactly as written on the slip. `phase` is `clean` for Phase 1 runs and `fault-or-control` for scheduled runs.
+Enter the documented fineness half-width as a fraction in `u_fineness` and record the calibrated scale ID on each row. Event types in `records.csv` are `ISSUE`, `ALLOY_ADD`, `RETURN_FINISHED`, `RETURN_SCRAP`, `WIP_HOLD` and `STONE_SET`. Units can be `g`, `mg`, `tola`, `masha` or `ratti`, and the value is entered exactly as written on the slip. `phase` is `clean` for Phase 1 runs and `fault-or-control` for scheduled runs.
 
 ## Integrity rules the software enforces
 

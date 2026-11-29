@@ -37,12 +37,19 @@ SKIP_FRONT = {"sw.js", "index.html", "manifest.webmanifest", "phone.html"}  # th
 SKIP_ENGINE = {"trial.py"}  # research tooling stays on the laptop
 
 
-def fetch(url: str, dest: Path) -> Path:
+def fetch(url: str, dest: Path, expected_sha256: str | None = None) -> Path:
     if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
         print("  download", url)
         with urllib.request.urlopen(url, timeout=120) as r:
-            dest.write_bytes(r.read())
+            data = r.read()
+        if expected_sha256 and hashlib.sha256(data).hexdigest() != expected_sha256:
+            raise ValueError(f"Hash mismatch for {dest.name}")
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+            tmp.write(data)
+        Path(tmp.name).replace(dest)
+    elif expected_sha256 and hashlib.sha256(dest.read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError(f"Hash mismatch for cached {dest.name}")
     return dest
 
 
@@ -88,8 +95,9 @@ def main() -> None:
         shutil.copy(pc / f, WWW / "pyodide" / f)
     native, pure = [], []
     for n in closure(lock, NEEDS):
-        fn = lock["packages"][n]["file_name"]
-        fetch(CDN + fn, pc / fn)
+        package = lock["packages"][n]
+        fn = package["file_name"]
+        fetch(CDN + fn, pc / fn, package["sha256"])
         (pure if fn.endswith("-py3-none-any.whl") else native).append((n, pc / fn))
     for _n, f in native:
         shutil.copy(f, WWW / "pyodide" / f.name)

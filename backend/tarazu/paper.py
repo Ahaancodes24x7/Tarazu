@@ -20,7 +20,6 @@ from typing import Optional
 
 from . import __version__
 from .harness import MULTIPLES, cp_upper
-from .instrument import U_FINENESS
 from .trial import SHEETS, _json, _load, _now, _read, _write, integrity
 
 HYP_CHECK = {"H1": "count_pieces", "H2": "weigh_scrap_bag", "H3": "weigh_bench", "H4": "assay", "H5": "reweigh",
@@ -261,8 +260,8 @@ def card(ws: Path) -> dict:
          "|---|---|---|---|---|---|"]
     L += [f"| {k} | {v['u_mass_ug']} | {v['readings']} | {v['days']} | {v['drift_ug_per_hour']} | {v['linearity_ug_per_g']} |"
           for k, v in inst.items()]
-    L += ["", "Rule: half-width = max(|bias| + 3 s, largest deviation, readability), from repeat readings of certified "
-          "check weights.", "", "Purity half-widths by method: " + ", ".join(f"{k} {v}" for k, v in U_FINENESS.items()) + ".", "",
+    L += ["", "Rule: half-width = max(largest observed deviation, readability), from repeat readings of certified "
+          "check weights.", "", "Purity half-widths are entered from the assay evidence for each record.", "",
           "## Ground truth and faults", "",
           "Ground truth is the fine-metal balance closed to within scale uncertainty, written by a third person and sealed "
           "from the analyst. Faults were applied blind from a randomised schedule whose key was committed by SHA-256 "

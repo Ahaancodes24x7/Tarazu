@@ -217,7 +217,7 @@ export async function apiDownload(path, filename) {
   const cap = globalThis.Capacitor;
   const fs = cap?.Plugins?.Filesystem, share = cap?.Plugins?.Share;
   if (cap?.isNativePlatform?.() && fs && share) {
-    const { uri } = await fs.writeFile({ path: filename, data: text, directory: "CACHE", encoding: "utf8" });
+    const { uri } = await fs.writeFile({ path: `exports/${filename}`, data: text, directory: "CACHE", encoding: "utf8", recursive: true });
     await share.share({ title: filename, files: [uri] });
     return;
   }
@@ -230,40 +230,49 @@ export async function apiDownload(path, filename) {
 
 // ------------------------------------------------------------------ outbox
 function readBox() { try { return JSON.parse(localStorage.getItem(OUTBOX) || "[]"); } catch { return []; } }
-function writeBox(b) { try { localStorage.setItem(OUTBOX, JSON.stringify(b)); } catch {} }
+function writeBox(b) { localStorage.setItem(OUTBOX, JSON.stringify(b)); }
+const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 
 export function outboxCount() { return readBox().length; }
 
 /** POST that falls back to the outbox when the network is down. */
 export async function postOrQueue(path, body) {
+  body = { ...body, request_id: body.request_id || requestId() };
   try {
     return { queued: false, data: await api(path, { method: "POST", body }) };
   } catch (e) {
     if (e.status === 0) {
       const box = readBox();
       box.push({ path, body, at: new Date().toISOString() });
-      writeBox(box);
+      try { writeBox(box); } catch { throw new ApiError("Could not save the offline record on this device", 507); }
       return { queued: true };
     }
     throw e;
   }
 }
 
-export async function flushOutbox(onEach) {
-  const box = readBox();
-  if (!box.length) return { sent: 0, failed: 0 };
-  const keep = [];
+let activeFlush;
+export function flushOutbox(onEach) {
+  if (!activeFlush) activeFlush = replayOutbox(onEach).finally(() => { activeFlush = null; });
+  return activeFlush;
+}
+
+async function replayOutbox(onEach) {
+  const box = readBox().map(item => item.body.request_id ? item :
+    { ...item, body: { ...item.body, request_id: requestId() } });
+  if (box.length) writeBox(box);
   let sent = 0, failed = 0;
   for (const item of box) {
     try {
       await api(item.path, { method: "POST", body: item.body });
+      writeBox(readBox().filter(current => current.body.request_id !== item.body.request_id));
       sent++;
-      onEach && onEach(item, null);
+      onEach?.(item, null);
     } catch (e) {
-      if (e.status === 0) keep.push(item);
-      else { failed++; onEach && onEach(item, e); }
+      if (e.status === 0) break;
+      failed++;
+      onEach?.(item, e);
     }
   }
-  writeBox(keep);
-  return { sent, failed, left: keep.length };
+  return { sent, failed, left: readBox().length };
 }

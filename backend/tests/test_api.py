@@ -17,7 +17,7 @@ else:
 
 from tarazu.api import app, store  # noqa: E402
 
-c = Client(app)
+c = Client(app) if os.environ.get("TARAZU_LITE") else Client(app, base_url="http://localhost")
 
 
 @pytest.fixture()
@@ -31,6 +31,7 @@ def job():
 
 def ev(jid, **kw):
     body = {"event_type": "ISSUE", "value": "100", "unit": "g", "fineness": "0.916", "role": "jeweller"}
+    body.update(u_mass_g="0.002", u_fineness="0.003")
     body.update(kw)
     return c.post(f"/api/jobs/{jid}/events", json=body)
 
@@ -57,8 +58,12 @@ def test_full_flow_worked_example(job):
     assert rep["investigation"]["status"] == "resolved"
     best = rep["investigation"]["best"]
     assert "H2" in best
+    # Estimates cannot become ledger records even after a check confirms the hypothesis.
+    assert c.post(f"/api/jobs/{jid}/apply", json={"key": best}).status_code == 422
+    assert c.get(f"/api/jobs/{jid}").json()["ledger_version"] == 3
     # apply with the measured bag weight -> balance closes
-    r = c.post(f"/api/jobs/{jid}/apply", json={"key": best, "mass_g": "1.000", "role": "jeweller"})
+    r = c.post(f"/api/jobs/{jid}/apply", json={"key": best, "mass_g": "1.000", "fineness": "0.916", "u_mass_g": "0.002",
+                                                        "u_fineness": "0.003", "role": "jeweller"})
     assert r.status_code == 200, r.text
     rep = c.get(f"/api/jobs/{jid}").json()["report"]
     assert rep["balance"]["verdict"] == "balanced"
@@ -122,7 +127,7 @@ def test_export_and_convert(job):
 
 
 def test_calibration():
-    i = c.post("/api/instruments", json={"name": "S"}).json()
+    i = c.post("/api/instruments", json={"name": "S", "readability_g": "0.001", "u_mass_g": "0.002"}).json()
     r = c.post(f"/api/instruments/{i['instrument_id']}/calibrate",
                json={"check_weight_g": "10", "readings_g": ["10.001", "9.999", "10.000", "10.002", "10.000", "9.998"]})
     assert r.status_code == 200
@@ -130,8 +135,9 @@ def test_calibration():
 
 
 def test_quick_and_demo():
-    r = c.post("/api/quick", json={"events": [{"event_type": "ISSUE", "value": "10"},
-                                              {"event_type": "RETURN_FINISHED", "value": "9.5"}], "lang": "hi"})
+    bounds = {"fineness": "0.925", "u_mass_g": "0.002", "u_fineness": "0"}
+    r = c.post("/api/quick", json={"events": [{"event_type": "ISSUE", "value": "10", **bounds},
+                                              {"event_type": "RETURN_FINISHED", "value": "9.5", **bounds}], "lang": "hi"})
     assert r.status_code == 200 and r.json()["balance"]["verdict"] == "unaccounted"
     assert c.post("/api/demo/seed").json()["seeded"]
     assert len(c.get("/api/jobs").json()) >= 5
@@ -179,3 +185,45 @@ def test_validation_errors_are_listed(job):
     r = c.post("/api/convert", json={"unit": "g"})
     assert r.status_code == 422 and isinstance(r.json()["detail"], list)
     assert c.get("/api/nowhere").status_code == 404
+
+
+def test_retry_records_are_idempotent(job):
+    jid = job[0]["job_id"]
+    receipt = {"request_id": "1234567890abcdef" * 2}
+    first = ev(jid, **receipt)
+    retry = ev(jid, **receipt)
+    assert first.status_code == retry.status_code == 200
+    assert first.json()["event_id"] == retry.json()["event_id"]
+    assert ev(jid, value="99", **receipt).status_code == 409
+    assert c.get(f"/api/jobs/{jid}").json()["ledger_version"] == 1
+
+
+def test_missing_evidence_and_out_of_range_inputs_are_rejected(job):
+    jid = job[0]["job_id"]
+    assert ev(jid, u_mass_g=None).status_code == 422
+    assert ev(jid, u_fineness=None).status_code == 422
+    assert ev(jid, value="NaN").status_code == 422
+    assert ev(jid, value="1e1000").status_code == 422
+    assert ev(jid, value="Infinity").status_code == 422
+    assert c.get(f"/api/jobs/{jid}?threshold=nan").status_code == 422
+    assert c.post(f"/api/jobs/{jid}/checks", json={"check_id": "weigh_bench", "outcome": "unknown"}).status_code == 422
+    assert c.post("/api/events/unknown/approve", json={"role": "jeweller"}).status_code == 404
+    assert c.get(f"/api/jobs/{jid}").json()["ledger_version"] == 0
+
+
+def test_slip_references_are_scoped_to_the_job(job):
+    jid = job[0]["job_id"]
+    png = bytes([137, 80, 78, 71, 13, 10, 26, 10]) + bytes(64)
+    r = c.post("/api/documents", files={"file": ("slip.png", png, "image/png")}, data={"job_id": jid})
+    other = c.post("/api/jobs", json={"title": "Another job", "karigar_id": job[1]["party_id"],
+                                     "fineness_default": "0.916"}).json()
+    assert ev(other["job_id"], document_id=r.json()["document_id"]).status_code == 422
+
+
+@pytest.mark.skipif(bool(os.environ.get("TARAZU_LITE")), reason="Network policy belongs to the web transport")
+def test_workshop_transport_is_same_origin_and_does_not_cache_records():
+    result = c.get("/api/jobs")
+    assert result.headers["cache-control"] == "no-store"
+    assert result.headers["x-content-type-options"] == "nosniff"
+    assert c.get("/api/jobs", headers={"host": "example.test"}).status_code == 400
+    assert c.get("/api/jobs", headers={"origin": "https://example.test"}).status_code == 403

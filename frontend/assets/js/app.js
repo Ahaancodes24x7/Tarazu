@@ -329,7 +329,7 @@ function openPeople() {
 }
 
 function openNewJob() {
-  const ks = S.parties.filter(p => p.role === "karigar"), js = S.parties.filter(p => p.role === "jeweller");
+  const ks = S.parties.filter(p => p.role === "karigar" && !p.simulated), js = S.parties.filter(p => p.role === "jeweller" && !p.simulated);
   if (!ks.length) { toast("Add a karigar first"); return openPeople(); }
   const FIN = [["0.925", "silver", "Sterling 925"], ["0.999", "silver", "Fine silver 999"], ["0.916", "gold", "22 K · 916"], ["0.750", "gold", "18 K · 750"]];
   openDialog({ title: L("newJob"), desc: "A job is one order given to one karigar.", body: `
@@ -341,7 +341,7 @@ function openNewJob() {
       </div>
       <fieldset class="field"><legend>Metal and purity</legend><div class="choice" id="fc">${FIN.map(([f, m, l], i) => `<button type="button" data-f="${f}" data-m="${m}" aria-pressed="${i === 0}">${l}</button>`).join("")}</div></fieldset>
       <div class="field-row">
-        <label class="field"><span>Agreed wastage, maximum</span><input name="wmax" type="number" min="0" step="0.01" value="0.5" inputmode="decimal"><span class="hint">% of fine metal issued</span></label>
+        <label class="field"><span>Agreed wastage, maximum</span><input name="wmax" type="number" min="0" step="0.01" placeholder="0 if none agreed" inputmode="decimal"><span class="hint">% of fine metal issued</span></label>
         <label class="field"><span>Pieces on the order sheet</span><input name="pieces" type="number" min="0" step="1" value="0" inputmode="numeric"><span class="hint">0 if not known</span></label>
       </div>
       <div class="form-error" id="err" role="alert"></div>
@@ -494,7 +494,7 @@ function whatIfHTML(rep) {
   if (!xs.length) return "";
   return `<div class="whatif" role="group" aria-label="Preview an explanation on the balance"><span class="wi-lbl">${icon("target", "sm")} Preview on the balance:</span>
     ${xs.map(x => `<button type="button" class="wi" data-wi="${esc(x.key)}" aria-pressed="false"><span class="mono">${esc(x.hyps.join("+"))}</span>${esc(x.titles.join(" + "))}</button>`).join("")}
-    <span class="wi-note">Each explanation would close the gap exactly. A preview shows that on the balance; nothing is recorded.</span></div>`;
+    <span class="wi-note">The preview shows the estimated effect on the balance.</span></div>`;
 }
 
 const replayRoots = rep => rep.events.filter(e => !e.parent_event_id && !e.effective?.voided);
@@ -601,8 +601,7 @@ function explanationsPanel(rep) {
     const st = expState(x, inv);
     const refs = [...new Map(x.edits.filter(e => e.event_id).map(e => [e.event_id, e.event_label])).entries()];
     const tests = [...new Set(x.edits.map(e => checkText(HYP_CHECK[e.hyp], e.event_label)))];
-    const canRecord = x.alive && x.key === inv.best;
-    const confirmed = inv.status === "resolved" && inv.log.length > 0 && !inv.next_check;
+    const canRecord = x.alive && x.key === inv.best && inv.status === "resolved" && !inv.next_check;
     return `<li class="${st.cls}" data-key="${esc(x.key)}" style="--i:${xi}">
       <div class="x-top"><h3><span class="x-code">${esc(x.hyps.join("+"))}</span>${esc(x.titles.join(" + "))}</h3>${st.label}</div>
       <p class="x-desc">${esc(x.edits.map(e => e.text).join(" · "))}</p>
@@ -612,13 +611,14 @@ function explanationsPanel(rep) {
       </dl>
       <div class="x-acts"><span class="weight" title="Relative score from the engine; simpler explanations score higher. Not a calibrated probability.">Relative weight <i style="--w:${(x.prob * 100).toFixed(1)}%"></i><span class="num">${(x.prob * 100).toFixed(0)}%</span></span>
         ${x.alive ? `<button class="btn sm quiet" data-preview="${esc(x.key)}">${icon("target", "sm")}Preview on balance</button>` : ""}
-        ${canRecord ? `<button class="btn sm ${confirmed ? "primary" : "quiet"}" data-apply="${esc(x.key)}">${icon("edit", "sm")}${confirmed ? L("recordAct") : "Both agree? Record it"}</button>` : ""}</div>
+        ${canRecord ? `<button class="btn sm primary" data-apply="${esc(x.key)}">${icon("edit", "sm")}${L("recordAct")}</button>` : ""}</div>
     </li>`;
   };
   const shown = xs.slice(0, 5), rest = xs.slice(5);
   return `<section class="panel" aria-labelledby="expT">
     <div class="panel-head"><h2 id="expT">${esc(L("explanations"))}</h2><span class="sub">${alive} still fit · ${xs.length} found from ${esc(ex.n_candidates ?? "–")} candidate edits</span></div>
-    ${xs.length ? `<p class="small muted" style="padding:var(--s3) var(--s5) 0">Each explanation is one small, specific change to the records that would close the difference exactly. Relative weight is the engine's score, favouring simpler explanations; it is not a calibrated probability.</p>
+    ${ex.all_candidates_shown === false ? `<p class="small muted" style="padding:var(--s3) var(--s5) 0">The search or display limit left other candidates unreviewed.</p>` : ""}
+    ${xs.length ? `<p class="small muted" style="padding:var(--s3) var(--s5) 0">These proposed changes fit the residual tolerance under the search model. Relative weight is the engine's score, favouring simpler explanations; it is not a calibrated probability.</p>
       <ol class="expl">${shown.map(item).join("")}</ol>
       ${rest.length ? `<details class="more" style="padding:0 var(--s5) var(--s4)"><summary>${icon("chevD", "sm")}Show ${rest.length} more</summary><ol class="expl">${rest.map(item).join("")}</ol></details>` : ""}`
       : `<div class="panel-body"><p>No small set of edits to the records explains this difference. Review the records together, or record a correction both sides agree on.</p></div>`}
@@ -639,7 +639,7 @@ function nextPanel(rep) {
         <p class="next-q">${esc(nc.text)}</p>
         <div class="next-facts"><span class="fact">${icon("clock", "sm")}${esc(nc.minutes)} min</span><span class="fact">Effort ${esc(nc.friction)}/5</span>${nc.confirm ? "" : `<span class="fact">${esc(nc.gain_bits)} bits of information</span>`}</div>
         <div class="next-why">
-          <p><b>Why this check:</b> ${nc.confirm ? "One explanation already passes the confidence threshold; this check confirms it before anything is recorded." : `Of the ${esc(inv.ranked?.length || 1)} checks available, it gives the most information per unit of effort (minutes plus how awkward it is for the relationship).`}</p>
+          <p><b>Why this check:</b> ${nc.confirm ? "One explanation remains. This check looks for direct evidence before it can be recorded." : `Of the ${esc(inv.ranked?.length || 1)} checks available, it gives the most information per unit of effort (estimated minutes plus a friction rating).`}</p>
           ${tested.length ? `<p><b>Directly tests:</b> ${tested.slice(0, 3).map(x => esc(x.titles.join(" + "))).join("; ")}${tested.length > 3 ? "; …" : ""}</p>` : ""}
         </div>
         <button class="btn primary block" id="flipGo">${icon("arrowR")}Record what the check found</button>
@@ -707,7 +707,7 @@ function reviewPanel(d) {
       <li style="--i:2"><span class="step-ic ${live?.status === "final" ? "done" : live ? "wait" : ""}">${icon(live?.status === "final" ? "check" : "shield", "sm")}</span><div><h3>Settlement</h3>${settleBody}</div></li>
     </ol>
     <div class="seals" aria-label="Signatures">${seal("jeweller")}${seal("karigar")}</div>
-    <p class="xs muted" style="margin-top:var(--s3)">A balanced calculation is not an approved settlement. Nothing is final until both parties sign.</p></div></section>`;
+    <p class="xs muted" style="margin-top:var(--s3)">The operator records assent for both roles. These entries do not verify a signer’s identity.</p></div></section>`;
 }
 
 function bindJob() {
@@ -864,7 +864,7 @@ function openRecordForm(d) {
   const defType = d.report.events.length ? "RETURN_FINISHED" : "ISSUE";
   openDialog({ title: L("addRecord"), desc: "Copy the slip both sides already write. A photo of it is optional but helps later checks.", wide: true, body: `
   <form class="form" id="f" novalidate>
-    <label class="photo-drop" id="drop">${icon("camera", "lg")}<input type="file" accept="image/*" capture="environment" id="photo" class="sr-only"><span id="dropTxt">${esc(L("photo"))} (optional)</span></label>
+    <label class="photo-drop" id="drop">${icon("camera", "lg")}<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" id="photo" class="sr-only"><span id="dropTxt">${esc(L("photo"))} (optional)</span></label>
     <fieldset class="field"><legend>${esc(L("type"))}</legend><div class="choice" id="tc">${TYPES.map(ty => `<button type="button" data-v="${ty}" aria-pressed="${ty === defType}">${esc(typeName(ty))}</button>`).join("")}</div></fieldset>
     <div class="field-row">
       <label class="field"><span>${esc(L("weight"))}</span><input class="big-input" name="value" inputmode="decimal" autocomplete="off" required placeholder="0.000"></label>
@@ -872,19 +872,20 @@ function openRecordForm(d) {
         <span class="conv" id="conv" aria-live="polite"></span></fieldset>
     </div>
     <div class="field-row">
-      <label class="field"><span>${esc(L("fineness"))}</span><input name="fineness" value="${esc(j.fineness_default)}" inputmode="decimal" required><span class="hint">Between 0 and 1, e.g. 0.916 for 22 K</span></label>
+      <label class="field"><span>${esc(L("fineness"))}</span><input name="fineness" value="${j.simulated ? esc(j.fineness_default) : ""}" inputmode="decimal" required><span class="hint">Between 0 and 1, e.g. 0.916 for 22 K</span></label>
       <label class="field" id="pcs"><span>${esc(L("pieces"))}</span><input name="pieces" type="number" min="0" step="1" value="1" inputmode="numeric"></label>
     </div>
-    <details class="method"><summary>${icon("chevD", "sm")}Scale, uncertainty and notes</summary><div class="form" style="margin-top:var(--s3)">
-      <div class="field-row"><label class="field"><span>Scale</span><select name="instrument_id"><option value="">Default bound ±2 mg</option>${S.instruments.map(i => `<option value="${esc(i.instrument_id)}">${esc(i.name)} (±${(i.u_mass_ug / 1000).toFixed(2)} mg)</option>`).join("")}</select></label>
+    <details class="method" open><summary>${icon("chevD", "sm")}Scale, uncertainty and notes</summary><div class="form" style="margin-top:var(--s3)">
+      <div class="field-row"><label class="field"><span>Scale</span><select name="instrument_id"><option value="">Enter a bound</option>${S.instruments.filter(i => j.simulated || !i.simulated).map(i => `<option value="${esc(i.instrument_id)}">${esc(i.name)} (±${(i.u_mass_ug / 1000).toFixed(2)} mg)</option>`).join("")}</select></label>
         <label class="field"><span>Bound override (g)</span><input name="u_mass_g" inputmode="decimal" placeholder="from the scale"></label></div>
-      <div class="field-row"><label class="field"><span>Purity from</span><select name="assay_method">${Object.keys(S.meta?.assay_methods || { declared: 1 }).map(m => `<option ${m === "declared" ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>
-        <label class="field"><span>Date and time on the slip</span><input name="timestamp" type="datetime-local"></label></div>
+      <div class="field-row"><label class="field"><span>Purity from</span><select name="assay_method">${(S.meta?.assay_methods || ["declared"]).map(m => `<option ${m === "declared" ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>
+        <label class="field"><span>Fineness uncertainty ±</span><input name="u_fineness" inputmode="decimal" placeholder="From the assay or supplier"></label></div>
+      <div class="field-row"><label class="field"><span>Date and time on the slip</span><input name="timestamp" type="datetime-local"></label></div>
       <label class="field"><span>Note</span><input name="note" maxlength="300"></label></div></details>
     <div class="form-error" id="err" role="alert"></div>
     <div class="dialog-actions"><button type="button" class="btn" data-close>${esc(L("cancel"))}</button><button class="btn primary" id="sv">${esc(L("save"))}</button></div>
   </form>`, initialFocus: "[name=value]", onMount(m, close) {
-    let type = defType, unit = "g", file = null;
+    let type = defType, unit = "g", file = null, photoURL;
     const pick = (sel, cb) => $$(`${sel} button`, m).forEach(b => b.addEventListener("click", () => { $$(`${sel} button`, m).forEach(x => x.setAttribute("aria-pressed", String(x === b))); cb(b.dataset.v); }));
     const showPcs = () => { $("#pcs", m).hidden = type !== "RETURN_FINISHED"; };
     pick("#tc", v => { type = v; showPcs(); }); pick("#uc", v => { unit = v; conv(); });
@@ -898,7 +899,9 @@ function openRecordForm(d) {
     m.querySelector("[name=value]").addEventListener("input", conv);
     $("#photo", m).addEventListener("change", e => {
       file = e.target.files[0];
-      if (file) $("#dropTxt", m).innerHTML = `<img src="${URL.createObjectURL(file)}" alt="Preview of the slip photo"> ${esc(file.name)}`;
+      if (photoURL) URL.revokeObjectURL(photoURL);
+      photoURL = file ? URL.createObjectURL(file) : null;
+      $("#dropTxt", m).innerHTML = file ? `<img src="${photoURL}" alt="Preview of the slip photo"> ${esc(file.name)}` : esc(L("photo"));
     });
     $("#f", m).addEventListener("submit", async e => {
       e.preventDefault(); const f = e.target.elements;
@@ -915,7 +918,7 @@ function openRecordForm(d) {
           document_id = (await api("/api/documents", { method: "POST", form: fd })).document_id;
         }
         const body = { event_type: type, value: f.value.value.trim(), unit, fineness: f.fineness.value.trim(), pieces: type === "RETURN_FINISHED" ? +f.pieces.value || 0 : 0,
-          instrument_id: f.instrument_id.value, u_mass_g: f.u_mass_g.value.trim() || null, assay_method: f.assay_method.value,
+          instrument_id: f.instrument_id.value, u_mass_g: f.u_mass_g.value.trim() || null, assay_method: f.assay_method.value, u_fineness: f.u_fineness.value.trim() || null,
           timestamp: f.timestamp.value ? new Date(f.timestamp.value).toISOString() : "", note: f.note.value, document_id, role: S.role };
         const r = await postOrQueue(`/api/jobs/${j.job_id}/events`, body);
         close();
@@ -928,6 +931,7 @@ function openRecordForm(d) {
 
 function openCorrect(d, eid) {
   const e = d.report.events.find(x => x.event_id === eid);
+  const j = d.job;
   openDialog({ title: `${L("correct")} · ${e.label}`, desc: "The original record stays. This adds a correction that points at it, and the other party confirms it.", body: `
     <form class="form" id="f" novalidate>
       <fieldset class="field"><legend>What happened?</legend><div class="choice" id="kc">
@@ -937,9 +941,13 @@ function openCorrect(d, eid) {
         <label class="field"><span>${esc(L("unit"))}</span><select name="unit">${["g", "tola", "masha", "ratti", "mg"].map(u => `<option ${u === e.unit ? "selected" : ""}>${u}</option>`).join("")}</select></label></div>
         <label class="field"><span>${esc(L("fineness"))}</span><input name="fineness" inputmode="decimal" placeholder="${esc(e.fineness)} (unchanged)"></label></div>
       <div id="fr" class="form" hidden><div class="field-row"><label class="field"><span>Reading on the second scale (g)</span><input name="rvalue" inputmode="decimal"></label>
-        <label class="field"><span>Scale</span><select name="instrument_id"><option value="">Default bound ±2 mg</option>${S.instruments.map(i => `<option value="${esc(i.instrument_id)}">${esc(i.name)}</option>`).join("")}</select></label></div></div>
+        <label class="field"><span>Scale</span><select name="instrument_id"><option value="">Enter a bound</option>${S.instruments.filter(i => j.simulated || !i.simulated).map(i => `<option value="${esc(i.instrument_id)}">${esc(i.name)}</option>`).join("")}</select></label></div></div>
       <div id="fa" class="form" hidden><div class="field-row"><label class="field"><span>Measured purity</span><input name="afin" inputmode="decimal" placeholder="e.g. 0.900"></label>
         <label class="field"><span>Method</span><select name="method">${["xrf", "fire assay", "touchstone", "karat meter"].map(x => `<option>${x}</option>`).join("")}</select></label></div></div>
+      <div id="correctionBounds" class="field-row">
+        <label class="field"><span>Weight uncertainty ± (g)</span><input name="u_mass_g" inputmode="decimal"></label>
+        <label class="field"><span>Fineness uncertainty ±</span><input name="u_fineness" inputmode="decimal"></label>
+      </div>
       <label class="field"><span>Reason</span><input name="note" maxlength="300" placeholder="What the slip photo or check showed"></label>
       <div class="form-error" id="err" role="alert"></div>
       <div class="dialog-actions"><button type="button" class="btn" data-close>${esc(L("cancel"))}</button><button class="btn primary">Add correction</button></div>
@@ -947,15 +955,16 @@ function openCorrect(d, eid) {
     let kind = "value";
     $$("#kc button", m).forEach(b => b.addEventListener("click", () => {
       kind = b.dataset.v; $$("#kc button", m).forEach(x => x.setAttribute("aria-pressed", String(x === b)));
-      $("#fv", m).hidden = kind !== "value"; $("#fr", m).hidden = kind !== "reweigh"; $("#fa", m).hidden = kind !== "assay";
+      $("#fv", m).hidden = kind !== "value"; $("#fr", m).hidden = kind !== "reweigh"; $("#fa", m).hidden = kind !== "assay"; $("#correctionBounds", m).hidden = kind === "void";
     }));
     $("#f", m).addEventListener("submit", async ev => {
       ev.preventDefault(); const f = ev.target.elements;
       const base = { parent_event_id: eid, note: f.note.value, role: S.role };
+      const um = f.u_mass_g.value.trim() || null, uf = f.u_fineness.value.trim() || null;
       let body;
-      if (kind === "value") body = { ...base, event_type: "CORRECTION", value: f.value.value.trim(), unit: f.unit.value, fineness: f.fineness.value.trim() || null };
-      else if (kind === "reweigh") body = { ...base, event_type: "REWEIGH", value: f.rvalue.value.trim(), unit: "g", instrument_id: f.instrument_id.value };
-      else if (kind === "assay") body = { ...base, event_type: "ASSAY", value: "0", fineness: f.afin.value.trim(), assay_method: f.method.value };
+      if (kind === "value") body = { ...base, event_type: "CORRECTION", value: f.value.value.trim(), unit: f.unit.value, fineness: f.fineness.value.trim() || null, u_mass_g: um, u_fineness: uf };
+      else if (kind === "reweigh") body = { ...base, event_type: "REWEIGH", value: f.rvalue.value.trim(), unit: "g", instrument_id: f.instrument_id.value, u_mass_g: um };
+      else if (kind === "assay") body = { ...base, event_type: "ASSAY", value: "0", fineness: f.afin.value.trim(), assay_method: f.method.value, u_fineness: uf };
       else body = { ...base, event_type: "CORRECTION", value: "0", void: true };
       try { await api(`/api/jobs/${d.job.job_id}/events`, { method: "POST", body }); close(); await renderJob(d.job.job_id, { action: `Correction added to ${e.label}` }); }
       catch (err) { $("#err", m).textContent = err.message; }
@@ -965,32 +974,35 @@ function openCorrect(d, eid) {
 
 function openApply(d, key) {
   const x = d.report.explanations.find(e => e.key === key);
-  const single = x.edits.length === 1 ? x.edits[0] : null;
-  const massHyp = single && ["H1", "H2", "H3", "H5", "H8"].includes(single.hyp);
-  const finHyp = single && single.hyp === "H4";
-  const ri = d.report.investigation;
-  const resolved = ri.status === "resolved" && ri.best === key && ri.log.length > 0 && !ri.next_check;
-  const what = { H1: "Weight of the finished piece found (g)", H2: "Weight of the scrap found (g)", H3: "Weight of the item at the bench (g)", H5: "Reading on the second scale (g)", H8: "Weight of stones and findings (g)" };
+  const weight = new Set(["H1", "H2", "H3", "H5", "H8"]);
+  const purity = new Set(["H1", "H2", "H3", "H4", "H8"]);
   openDialog({ title: "Record the evidence", desc: esc(x.titles.join(" + ")), body: `
-    <form class="form" id="f" novalidate>
-      <ul class="log" style="margin:0">${x.edits.map(e => `<li>${icon("file", "sm")}<span>${esc(e.text)}</span></li>`).join("")}</ul>
-      ${resolved ? "" : `<div class="banner warn" style="margin:0">${icon("alert")}<div>Not yet supported by a check. Record it only if both parties agree.</div></div>`}
-      ${massHyp ? `<label class="field"><span>${what[single.hyp]}</span><input name="mass" inputmode="decimal" autocomplete="off" placeholder="as measured"><span class="hint">Enter the weight you measured. If left blank, the engine's estimate in the line above is used.</span></label>` : ""}
-      ${finHyp ? `<label class="field"><span>Measured purity from the assay</span><input name="fin" inputmode="decimal" placeholder="e.g. 0.900"><span class="hint">If left blank, the engine's estimate is used.</span></label>` : ""}
-      <p class="small muted">This adds new records; nothing existing is changed. The other party confirms them before any settlement.</p>
+    <form class="form" id="f">
+      ${x.edits.map(ed => `<fieldset class="form">
+        <legend>${esc(ed.text)}</legend>
+        ${weight.has(ed.hyp) ? `<div class="field-row">
+          <label class="field"><span>Measured weight (g)</span><input name="mass_g" inputmode="decimal" required></label>
+          <label class="field"><span>Weight uncertainty ± (g)</span><input name="u_mass_g" inputmode="decimal" required></label>
+        </div>` : ""}
+        ${purity.has(ed.hyp) ? `<div class="field-row">
+          <label class="field"><span>Fineness</span><input name="fineness" inputmode="decimal" required></label>
+          <label class="field"><span>Fineness uncertainty ±</span><input name="u_fineness" inputmode="decimal" required></label>
+        </div>` : ""}
+        ${ed.hyp === "H1" ? '<label class="field"><span>Pieces counted</span><input name="pieces" type="number" min="1" step="1" required></label>' : ""}
+      </fieldset>`).join("")}
       <div class="form-error" id="err" role="alert"></div>
       <div class="dialog-actions"><button type="button" class="btn" data-close>${esc(L("cancel"))}</button><button class="btn primary" id="ap">${icon("check")}Add to the records</button></div>
     </form>`, onMount(m, close) {
     $("#f", m).addEventListener("submit", async e => {
       e.preventDefault();
-      const mass = e.target.elements.mass?.value.trim() || null, fin = e.target.elements.fin?.value.trim() || null;
-      if (mass && (isNaN(+mass) || +mass <= 0)) { $("#err", m).textContent = "Enter the weight as a positive number in grams."; e.target.elements.mass.setAttribute("aria-invalid", "true"); return; }
-      if (fin && (isNaN(+fin) || +fin < 0 || +fin > 1)) { $("#err", m).textContent = "Purity must be between 0 and 1."; return; }
+      const edits = $$("fieldset", e.target).map(group => Object.fromEntries(
+        $$("input", group).map(input => [input.name, input.value.trim()])
+      ));
       $("#ap", m).disabled = true;
       try {
-        const r = await api(`/api/jobs/${d.job.job_id}/apply`, { method: "POST", body: { key, role: S.role, mass_g: mass, fineness: fin } });
+        const r = await api(`/api/jobs/${d.job.job_id}/apply`, { method: "POST", body: { key, role: S.role, edits } });
         close();
-        await renderJob(d.job.job_id, { action: `Evidence recorded for “${x.titles.join(" + ")}”${mass ? ` (${mass} g measured)` : ""}: ${r.created.length} new record${r.created.length > 1 ? "s" : ""}` });
+        await renderJob(d.job.job_id, { action: `Evidence recorded. ${r.created.length} new record${r.created.length === 1 ? "" : "s"}.` });
       } catch (err) { $("#err", m).textContent = err.message; $("#ap", m).disabled = false; }
     });
   } });
@@ -1021,7 +1033,7 @@ async function renderInstruments(seq = routeSeq) {
       }).join("")}` : `<div class="empty">${icon("scale", "lg")}<h2>No instruments yet</h2><p>Add the scales you weigh with. The reweigh check uses a second, independent scale.</p></div>`}</div>
     <details class="method panel panel-body" style="margin-top:var(--s5)"><summary>${icon("chevD", "sm")}How this is calculated</summary><div class="method-body">
       <p>Weigh a certified check weight repeatedly on the scale. For the readings, the server computes the mean deviation from the certified value (bias), the standard deviation (s) and the largest single deviation.</p>
-      <p>The bound is the largest of: |bias| + 3s, the largest observed deviation, and the scale's readability. No normal-distribution assumption is needed for that bound.</p>
+      <p>The bound uses the largest absolute deviation from the reference weight or the scale readability, whichever is larger.</p>
       <p>The server needs at least 5 readings; the study protocol asks for 30 per check weight, spread across 3 days.</p></div></details>`;
   $("#addInst").addEventListener("click", openAddInstrument);
   $$("[data-cal]").forEach(b => b.addEventListener("click", () => openCalibration(insts.find(i => i.instrument_id === b.dataset.cal))));
@@ -1049,8 +1061,8 @@ function openAddInstrument() {
   openDialog({ title: L("addInstrument"), desc: "You can start with the bound from the scale's datasheet and replace it later with one derived from your own readings.", body: `
     <form class="form" id="f" novalidate>
       <label class="field"><span>Name</span><input name="name" required placeholder="e.g. Scale A, 0.001 g" maxlength="80"></label>
-      <div class="field-row"><label class="field"><span>Readability (g)</span><input name="r" value="0.001" inputmode="decimal"><span class="hint">Smallest step the display shows</span></label>
-        <label class="field"><span>Starting bound ± (g)</span><input name="u" value="0.002" inputmode="decimal"><span class="hint">Marked as entered by hand</span></label></div>
+      <div class="field-row"><label class="field"><span>Readability (g)</span><input name="r" placeholder="e.g. 0.001" inputmode="decimal"><span class="hint">Smallest step the display shows</span></label>
+        <label class="field"><span>Starting bound ± (g)</span><input name="u" placeholder="from calibration or specification" inputmode="decimal"><span class="hint">Marked as entered by hand</span></label></div>
       <div class="form-error" id="err" role="alert"></div>
       <div class="dialog-actions"><button type="button" class="btn" data-close>${esc(L("cancel"))}</button><button class="btn primary">Add</button></div></form>`, onMount(m, close) {
     $("#f", m).addEventListener("submit", async e => {
@@ -1064,7 +1076,7 @@ function openAddInstrument() {
 }
 function openCalibration(inst) {
   const REC = 30, MIN = 5;
-  const st = { step: 0, weight: "10.000", readings: [] };
+  const st = { step: 0, weight: "", readings: [] };
   openDialog({ title: `${L("calibrate")} · ${inst.name}`, desc: "Derive this scale's measurement bound from repeat readings of a certified check weight.", wide: true, body: `<div id="cal"></div>`, onMount(m, close) {
     const host = $("#cal", m);
     const steps = ["Prepare", "Check weight", "Readings", "Review", "Result"];
@@ -1090,7 +1102,7 @@ function openCalibration(inst) {
         <div class="dialog-actions"><button type="button" class="btn" data-back>Back</button><button type="button" class="btn primary" data-next ${st.readings.length < MIN ? "disabled" : ""}>Review</button></div></div>`;
       else if (st.step === 3) body = `<div class="form"><dl class="kv"><dt>Instrument</dt><dd>${esc(inst.name)}</dd><dt>Check weight</dt><dd class="num">${esc(st.weight)} g</dd><dt>Readings</dt><dd class="num">${st.readings.length}${st.readings.length < REC ? ` <span class="muted">(fewer than the ${REC} recommended)</span>` : ""}</dd></dl>
         <div class="readings">${st.readings.map(r => `<span class="reading" style="padding-right:8px">${esc(r)}</span>`).join("")}</div>
-        <p class="small muted">On submit, the server computes the bound with max(|bias| + 3s, largest deviation, readability) and saves it with these readings.</p>
+        <p class="small muted">On submit, the server computes the bound with the largest absolute deviation or scale readability and saves it with these readings.</p>
         <div class="form-error" id="err" role="alert"></div>
         <div class="dialog-actions"><button type="button" class="btn" data-back>Back</button><button type="button" class="btn primary" id="submitCal">${icon("check")}Compute and save</button></div></div>`;
       else body = `<div class="form"><div class="result-grid">
@@ -1140,13 +1152,14 @@ async function renderEval(seq = routeSeq) {
       <label class="field"><span>Seed</span><input name="seed" type="number" value="2026"></label>
       <label class="field"><span>Clean runs</span><input name="n_clean" type="number" value="60" min="10" max="200"></label>
       <label class="field"><span>Runs per fault</span><input name="n_per_fault" type="number" value="10" min="2" max="40"></label>
+      <label class="field"><span>Two-fault runs</span><input name="n_pairs" type="number" value="10" min="0" max="40"></label>
       <label class="field"><span>Sweep runs</span><input name="n_sweep" type="number" value="8" min="2" max="30"></label>
       <button class="btn primary" id="runEval">${icon("refresh")}Run</button></form>
     <div id="evalOut" aria-live="polite"></div>`;
   $("#ef").addEventListener("submit", async e => {
     e.preventDefault(); const f = e.target.elements;
     $("#runEval").disabled = true; $("#evalOut").innerHTML = `<p class="muted">Running the harness. This takes a few seconds…</p>`;
-    try { const r = await api("/api/harness/run", { method: "POST", body: { seed: +f.seed.value, n_clean: +f.n_clean.value, n_per_fault: +f.n_per_fault.value, n_sweep: +f.n_sweep.value, n_pairs: 10 } }); showEval(r); }
+    try { const r = await api("/api/harness/run", { method: "POST", body: { seed: +f.seed.value, n_clean: +f.n_clean.value, n_per_fault: +f.n_per_fault.value, n_sweep: +f.n_sweep.value, n_pairs: +f.n_pairs.value } }); showEval(r); }
     catch (err) { $("#evalOut").innerHTML = `<div class="banner warn">${icon("alert")}<div>${esc(err.message)}</div></div>`; }
     finally { $("#runEval").disabled = false; }
   });
@@ -1166,27 +1179,27 @@ function showEval(r) {
   const criteria = [
     ["False alerts on clean jobs", "≤ 3%", `${pct(fa.tarazu.k, fa.tarazu.n)} (95% upper bound ${(fa.tarazu.upper95 * 100).toFixed(1)}%)`, fa.tarazu.k / fa.tarazu.n <= 0.03],
     ["Detection by fault size", "≥ 90% at ≥ 2×; silent below 1×", `${(det2 * 100).toFixed(0)}% at ≥ 2× · ${(below1 * 100).toFixed(0)}% at 0.5×`, det2 >= 0.9 && below1 <= 0.1],
-    ["True cause among explanations", "≥ 85% of single faults", `${pct(r.coverage.k, r.coverage.n)} (${r.coverage.k}/${r.coverage.n})`, r.coverage.k / r.coverage.n >= 0.85],
-    ["Correct cause after checks", "≥ 80% of single faults", `${pct(ck.best.resolved_correct, ck.best.n)}`, ck.best.resolved_correct / ck.best.n >= 0.8],
-    ["Checks to resolution", "≥ 25% fewer than a fixed checklist", `${ck.best.mean_checks} vs ${ck.fixed.mean_checks} (${(fewer * 100).toFixed(0)}% fewer)`, fewer >= 0.25],
+    ["True cause among explanations", "≥ 85% of injected single faults", `${pct(r.end_to_end_localisation.k, r.end_to_end_localisation.n)} (${r.end_to_end_localisation.k}/${r.end_to_end_localisation.n})`, r.end_to_end_localisation.rate >= 0.85],
+    ["Correct cause after checks", "≥ 80% of injected single faults", `${pct(r.end_to_end_resolution.k, r.end_to_end_resolution.n)} (${r.end_to_end_resolution.k}/${r.end_to_end_resolution.n})`, r.end_to_end_resolution.k / r.end_to_end_resolution.n >= 0.8],
+    ["Checks run per detected, covered fault", "≥ 25% fewer than a fixed checklist", `${ck.best.mean_checks} vs ${ck.fixed.mean_checks} (${(fewer * 100).toFixed(0)}% fewer)`, fewer >= 0.25],
     ["Abstains when it should", "≥ 90%; confidently wrong ≤ 5%", `${pct(r.abstention.k, r.abstention.n)} · wrong ${pct(ck.best.confident_wrong, ck.best.n)}`, r.abstention.k / r.abstention.n >= 0.9 && ck.best.confident_wrong / ck.best.n <= 0.05],
     ["Interval contains the truth", "≥ 95% of clean jobs", pct(r.interval_coverage.k, r.interval_coverage.n), r.interval_coverage.k / r.interval_coverage.n >= 0.95],
-    ["Speed", "< 2 s for 30 records", `${r.latency.ms} ms`, r.latency.under_2s],
+    ["Speed", "< 2 s warm median for 30 records", `${r.latency.ms} ms warm · ${r.latency.first_ms} ms first · ${r.latency.search_complete ? "complete" : "bounded"} search`, r.latency.under_2s],
   ];
   $("#evalOut").innerHTML = `
     <div class="tiles">
       <div class="panel tile"><span class="v">${fa.tarazu.k}/${fa.tarazu.n}</span><span class="k">False alerts on clean jobs</span><span class="s">Fixed tolerance: ${fa.B1_fixed_tol.k}/${fa.B1_fixed_tol.n} · plain ledger: ${fa.B0_point.k}/${fa.B0_point.n}</span></div>
-      <div class="panel tile"><span class="v">${pct(r.coverage.k, r.coverage.n)}</span><span class="k">True cause among the explanations</span><span class="s">Single best guess only: ${pct(r.single_best_guess.k, r.single_best_guess.n)}</span></div>
-      <div class="panel tile"><span class="v">${ck.best.mean_checks}</span><span class="k">Checks to resolution, on average</span><span class="s">Fixed checklist ${ck.fixed.mean_checks} · random order ${ck.random.mean_checks}</span></div>
-      <div class="panel tile"><span class="v">${r.pairs.abstained_or_asked}/${r.pairs.n}</span><span class="k">Two-fault cases handled safely</span><span class="s">Both listed ${r.pairs.both_listed} · confidently wrong ${r.pairs.confident_wrong}</span></div>
+      <div class="panel tile"><span class="v">${pct(r.coverage.k, r.coverage.n)}</span><span class="k">True cause among the explanations</span><span class="s">Among detected single faults · first guess correct ${pct(r.single_best_guess.k, r.single_best_guess.n)}</span></div>
+      <div class="panel tile"><span class="v">${ck.best.mean_checks}</span><span class="k">Average checks run</span><span class="s">Fixed checklist ${ck.fixed.mean_checks} · random order ${ck.random.mean_checks}</span></div>
+      <div class="panel tile"><span class="v">${r.pairs.abstained_or_asked}/${r.pairs.valid_pairs}</span><span class="k">Two-fault cases left unresolved</span><span class="s">Both listed ${r.pairs.both_listed} · both resolved ${r.pairs.resolved_both} · incorrect resolutions ${r.pairs.confident_wrong}</span></div>
     </div>
     <div class="grid2">
       <section class="panel chart-panel"><div class="panel-head"><h2>Detection versus fault size</h2><span class="sub">Simulated</span></div><div class="panel-body">
         <div class="legend" id="lg1"></div><svg id="c1"></svg><div class="tooltip" id="tp1" hidden></div>
         <p class="small muted" style="margin-top:var(--s2)">Faults F1, F2, F3 and F5 pooled, at multiples of each run's noise half-width. The engine should stay silent below 1× and detect above 2×.</p></div></section>
-      <section class="panel chart-panel"><div class="panel-head"><h2>Checks needed to resolve</h2><span class="sub">Simulated</span></div><div class="panel-body">
+      <section class="panel chart-panel"><div class="panel-head"><h2>Checks run by policy</h2><span class="sub">Simulated</span></div><div class="panel-body">
         <div class="legend" id="lg2"></div><svg id="c2"></svg>
-        <p class="small muted" style="margin-top:var(--s2)">Same detected single faults for every policy. The fixed and random baselines skip checks that cannot change anything, which flatters them.</p></div></section>
+        <p class="small muted" style="margin-top:var(--s2)">All policies use the same detected, covered faults. Averages include cases where the policy abstained or found no explanation. Times use the simulation’s cost assumptions.</p></div></section>
     </div>
     <section class="panel" style="margin-top:var(--s5)"><div class="panel-head"><h2>Proposed pass criteria</h2><span class="sub">Protocol section 7.2 · simulated, not the physical trial</span></div>
       <div class="table-wrap"><table class="data"><thead><tr><th>Measure</th><th>Criterion</th><th>Observed</th><th>Result</th></tr></thead><tbody>

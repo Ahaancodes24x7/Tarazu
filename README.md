@@ -2,7 +2,7 @@
 
 A free, open-source tool for settling gold and silver disputes between jewellers and karigars. When the metal that comes back does not match what was given out, Tarazu balances the pure metal and allows for scale and purity error. It then lists the record mistakes that could explain the gap and suggests the quickest check that would settle it.
 
-It never accuses anyone. Metal is "unaccounted for", never "missing", "lost" or "stolen". Both sides see the same screen, and nothing is final until both sign. It works offline, on a phone, in English, Hindi and Punjabi.
+It never accuses anyone. Metal is "unaccounted for", never "missing", "lost" or "stolen". Both sides can review the same screen. The workshop operator records their assent. It works offline, on a phone, in English, Hindi and Punjabi.
 
 ![The workshop view](pitch-deck/images/workshop.png)
 
@@ -17,13 +17,13 @@ Showing it to someone? [DEMO.md](DEMO.md) has the exact steps for a 7-minute and
 5. [Life of a case](#life-of-a-case)
 6. [Architecture](#architecture)
 7. [Screens](#screens)
-8. [Results so far (simulated)](#results-so-far-simulated)
+8. [Reproduce the simulated evaluation](#reproduce-the-simulated-evaluation)
 9. [Run it](#run-it)
 10. [The Android app](#the-android-app)
 11. [Running the physical trial](#running-the-physical-trial)
 12. [Tests](#tests)
 13. [What is where](#what-is-where)
-14. [Honest limits](#honest-limits)
+14. [Evaluation and deployment limits](#evaluation-and-deployment-limits)
 15. [What comes next](#what-comes-next)
 
 ## The problem
@@ -92,7 +92,7 @@ pie showData
     "Not accounted for" : 0.916
 ```
 
-With scale error included, the gap is a range of 0.910 to 0.921 g, and no wastage was agreed, so the gap is real. Tarazu tries 31 possible record changes, and 12 of them close the gap exactly. After four checks one is left: a 1 g item still at the karigar's bench. Recording it as a new entry brings the balance to 0.0000 g.
+The point difference is 0.916 g. The interactive [worked example](http://127.0.0.1:8000/demo.html) calculates the residual interval, candidate explanations, and next check from its current inputs.
 
 ## The four ideas inside the engine
 
@@ -109,27 +109,13 @@ Weights are stored as whole micrograms and calculated with exact decimals. Ordin
 
 ### 2. A gap is a range, not a single number
 
-Every scale has a measured error and every purity test has a known error, so the gap is an interval, not a point.
+A weighing supplies a mass and its uncertainty bound. Purity has its own bound, taken from the assay or other documented evidence. Tarazu multiplies the nonnegative mass and fineness intervals and sums their contributions. When the loss agreement is percentage-based, it applies the same issued mass to both the issue and loss terms. An interval that includes zero is consistent with the agreement. A strictly positive interval indicates an unaccounted amount, and a strictly negative interval indicates a surplus. The propagation follows the measurement-model approach in the GUM and uses bounding intervals. [JCGM 100:2008](https://www.bipm.org/documents/20126/2071204/JCGM_100_2008_E.pdf)
 
-```mermaid
-flowchart LR
-    G["Gap range<br/>low to high"] --> T{"Where does the range<br/>sit against the<br/>agreed wastage?"}
-    T -- "Fully inside" --> W["Within tolerance<br/>Stay silent"]
-    T -- "Fully above" --> UA["Unaccounted for<br/>Start explaining"]
-    T -- "Fully below" --> SU["Surplus<br/>Start explaining"]
-    T -- "Overlaps an edge" --> UC["Too close to call<br/>Ask for a reweigh"]
-```
-
-| Case | Gap range | Agreed wastage | Plain ledger | Tarazu |
-|---|---|---|---|---|
-| Worked example | 0.910 to 0.921 g | none | Alert | Alert, real gap |
-| Clean silver job, 50 g | 0.022 to 0.033 g | 0 to 0.046 g | Alert (false) | Silent |
-
-Each scale's error comes from a guided calibration: you weigh a certified weight several times, and the server sets the error as the largest of (bias + 3 standard deviations), the largest single deviation, and the scale's readability.
+Calibration uses the larger of scale readability and the maximum observed absolute error on a certified check weight. Each session reports a one-sided 95% lower limit for the fraction of readings it covers, assuming independent readings under the same conditions. The working bound uses the largest recorded session bound for that scale. [Wilks, 1941](https://doi.org/10.1214/aoms/1177731788)
 
 ### 3. Explanations, not accusations
 
-Each explanation is a small, specific change to the records that would close the gap exactly.
+Each explanation proposes an edit whose estimated effect overlaps the residual interval.
 
 | ID | Explanation | Record change | Check that tests it |
 |---|---|---|---|
@@ -143,54 +129,13 @@ Each explanation is a small, specific change to the records that would close the
 | H8 | Stones or fixtures were not deducted | Reduce one net weight | Weigh the stones |
 | H9 | Process loss beyond the agreed wastage | None | Offered only after H1 to H8 are ruled out |
 
-```mermaid
-flowchart TD
-    R["Real gap found"] --> S1["Try every single change<br/>by enumeration"]
-    R --> S2["Try pairs and triples<br/>with the OR-Tools<br/>CP-SAT solver"]
-    S1 --> F["Keep only changes that close<br/>the gap exactly"]
-    S2 --> F
-    F --> P["Throw out impossible ones:<br/>negative weight,<br/>purity outside 0.5 to 1.0,<br/>more returned than issued"]
-    P --> M["Keep minimal sets only<br/>(no smaller set also works)"]
-    M --> O["Rank simpler explanations first.<br/>H9 always last"]
-```
+Tarazu enumerates subset-minimal sets of up to three edits for small jobs. For larger candidate spaces it uses a bounded CP-SAT search on the server and a single-edit search in the offline build. Reweigh candidates use the recorded gross masses as a search envelope. Purity candidates stay within 0–1. The solver labels partial searches and leaves the diagnosis open when other explanations may remain. Multiple faults can hide one another when a single edit also fits the gap.
 
-### 4. The cheapest path to the truth
+### 4. Choosing the next check
 
-Each check has a cost: its minutes plus a penalty for how awkward it is between the two people. Tarazu picks the check that removes the most doubt for that cost.
+Tarazu ranks checks by expected Shannon entropy reduction per unit of cost. Its relative weights come from interval overlap and an equal starting weight per fault class, shared among that class's proposed edits. Check minutes and friction in the app are planning estimates. The physical trial can replace them with timing and friction ratings from its cost sheet. [Shannon, 1948](https://doi.org/10.1002/j.1538-7305.1948.tb01338.x)
 
-```
-best check = the check with the highest (expected information gained ÷ cost)
-cost = minutes + 3 × friction
-```
-
-Ranking for the worked example, from the engine:
-
-| Check | Minutes | Information per unit of cost |
-|---|---|---|
-| Count finished pieces against the order | 3 | 0.149 |
-| Weigh the scrap and sweepings bag | 5 | 0.112 |
-| Weigh any item still at the bench | 10 | 0.047 |
-| Reweigh a return on a second scale | 4 | 0.024 |
-| Compare a slip photo with its entry | 2 | 0.013 |
-
-```mermaid
-sequenceDiagram
-    participant T as Tarazu
-    participant J as Jeweller
-    participant K as Karigar
-    T->>J: Suggested check: count finished pieces (3 min)
-    T->>K: Same suggestion, same screen
-    J->>T: Result: counts match
-    Note over T: H1 ruled out, 11 explanations left
-    T->>J: Next check: weigh the scrap bag (5 min)
-    K->>T: Result: bag matches the slip
-    Note over T: H2 ruled out
-    T->>K: Next check: weigh any item still at the bench
-    K->>T: Result: 1.000 g item found
-    Note over T: One explanation left (H3)
-    T->>J: Fix is added as a new record. Balance: 0.0000 g
-    T->>K: Same view. Settlement draft ready for both signatures
-```
+A diagnosis requires one surviving candidate and positive check evidence for each edit. Applying it requires entering the measured values and uncertainty bounds. The server recalculates the ledger and appends the corrections together only if the measured evidence closes the balance.
 
 ## Life of a case
 
@@ -306,39 +251,24 @@ The chalkboard walkthrough at `/demo.html` explains one full dispute. Every numb
 |---|---|
 | ![7](pitch-deck/images/walk7.png) | ![Hindi](pitch-deck/images/chalk_hi_check.png) |
 
-## Results so far (simulated)
+## Reproduce the simulated evaluation
 
-These numbers come from a simulated workshop with faults inserted at random (seed 2026). They are not from real weighings, and real accuracy will come from the physical trial.
+Open **Evaluation** in the local workbench and press **Run**. The page calculates detection, first-choice accuracy, correct diagnoses, false alerts, multi-fault performance, check counts, and runtime from its selected seed and run counts. It reports a one-sided exact 95% upper confidence bound for false alerts. [Clopper and Pearson, 1934](https://doi.org/10.1093/biomet/26.4.404)
 
-```mermaid
-xychart-beta
-    title "False alerts on 60 clean jobs (lower is better)"
-    x-axis ["Plain ledger", "Fixed tolerance", "Tarazu"]
-    y-axis "False alerts" 0 --> 60
-    bar [60, 3, 0]
+The following command reproduces the three larger runs used for the audit. Each seed generates 200 clean cases, 100 development cases for the fixed-tolerance baseline, 40 cases per single-fault class, 30 cases per fault-size sweep cell, and 40 two-fault cases.
+
+```sh
+cd backend
+python -c "import json; from tarazu.harness import run_suite; print(json.dumps([run_suite(s, 200, 100, 40, 30, 40) for s in (2026, 4559, 8191)], indent=2))"
 ```
 
-```mermaid
-xychart-beta
-    title "Average checks to find the cause (lower is better)"
-    x-axis ["Random order", "Fixed checklist", "Tarazu"]
-    y-axis "Checks" 0 --> 5
-    bar [4.65, 4.08, 2.88]
-```
-
-| Measure | Result |
-|---|---|
-| False alerts on 60 clean jobs | 0 (95% upper bound 4.9%) |
-| True cause included in the explanations | 86 of 87 fault cases |
-| Checks to find the cause | 2.88, against 4.08 for a fixed checklist (29% fewer) |
-| Detection by size of fault | 100% at 2× scale error or more, silent at 0.5× |
-| Two-fault cases answered confidently wrong | 0 of 10 |
-| Time to analyse a 30-record job on a laptop | 0.55 s, checking every one of its 16,051 possible explanations |
+The two-fault metric requires both injected faults for a correct diagnosis. A one-fault answer in a two-fault case counts as incorrect. Runtime reports the first request and the median of four repeats. The benchmark data is synthetic and the results apply to the selected fault generator.
 
 ## Run it
 
 ```
-pip install -r requirements.txt
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 python run.py
 ```
 
@@ -469,15 +399,15 @@ python -m pytest -q
 
 The frontend is plain JavaScript modules with no build step. The server gzips text, revalidates pages with ETags and caches the content-hashed fonts for a year; pages preload their modules and fonts so they download in parallel, and the workspace asks for everything its first screen needs at once. OR-Tools is imported only when a search is large enough to need it, which saves over a second at server start.
 
-## Honest limits
+## Evaluation and deployment limits
 
 1. All results so far come from a simulated workshop. Real numbers will come from the physical trial.
 2. The chatbot-only and human-expert comparisons have not been run yet.
-3. There is no login. The view switcher picks jeweller or karigar, and the server checks which jobs a karigar may see, but that is not authentication. This is enough for a single-workshop pilot, not a multi-shop service.
-4. Explanation scores are relative rankings that favour simpler explanations. They are not calibrated probabilities, and the interface labels them that way.
+3. The workshop server is loopback-only. The role switcher filters the local view and records locally asserted assent. Shared deployments require account authentication and authorization.
+4. Explanation scores rank candidates within the search model. Interpreting them as probabilities would require calibration against observed faults.
 5. Two errors that cancel out (one weight too high, another too low by the same amount) cannot be seen by design.
 6. Some help text is in English only, and the Hindi and Punjabi need review by native speakers.
-7. The Android app has been tested in Chromium with phone settings, not yet on a physical phone. Its first start takes a few seconds while Python loads; after that each analysis takes well under a second.
+7. The offline browser build uses the mobile engine. Physical Android device timing and behavior require device testing.
 
 ## What comes next
 

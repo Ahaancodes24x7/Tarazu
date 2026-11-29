@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from decimal import Decimal
 from typing import Optional
 
@@ -89,15 +90,21 @@ def analyse(events: list[Event], job: dict, check_log: Optional[list[dict]] = No
     labels = event_labels(events, lang)
     labels_en = event_labels(events, "en") if lang != "en" else labels
     scored = [x for x in res.explanations if not x.last_resort]
+    complete = res.search_complete and res.n_found == len(scored)
     checks = build_checks(scored, eff, costs)
     by_id = {c.check_id: c for c in checks}
 
-    survivors = renormalise(list(scored))
+    survivors = renormalise([replace(x) for x in scored])
     log_out = []
     asked = set()
     spent = 0.0
     for entry in (check_log or []):
-        c = by_id.get(entry["check_id"]) or parse_check(entry["check_id"], costs)
+        c = by_id.get(entry["check_id"])
+        if c is None:
+            try:
+                c = parse_check(entry["check_id"], costs)
+            except KeyError:
+                continue
         before = len(survivors)
         survivors = apply_outcome(survivors, c, entry["outcome"])
         asked.add(c.check_id)
@@ -111,9 +118,9 @@ def analyse(events: list[Event], job: dict, check_log: Optional[list[dict]] = No
         if not scored:
             inv["status"] = "unexplained"
         else:
-            adv = advise(survivors, checks, asked, threshold, budget_checks, budget_minutes, spent)
+            adv = advise(survivors, checks, asked, threshold, budget_checks, budget_minutes, spent, complete=complete)
             inv["status"] = adv.status
-            inv["best"] = adv.best.key if adv.best else None
+            inv["best"] = adv.best.key if adv.best and complete else None
             if adv.check:
                 c = adv.check
                 inv["next_check"] = {
@@ -121,7 +128,7 @@ def analyse(events: list[Event], job: dict, check_log: Optional[list[dict]] = No
                     "text": check_text(c.kind, labels.get(c.event_id, ""), lang),
                     "minutes": c.minutes, "friction": c.friction, "cost": c.cost,
                     "gain_bits": round(adv.gain, 4), "outcomes": possible_outcomes(c),
-                    "confirm": adv.status == "resolved"}
+                    "confirm": not adv.ranked}
                 inv["ranked"] = [{"check_id": rc.check_id,
                                   "text": check_text(rc.kind, labels.get(rc.event_id, ""), lang),
                                   "minutes": rc.minutes, "cost": rc.cost, "gain_bits": round(gb, 4),
@@ -178,7 +185,7 @@ def analyse(events: list[Event], job: dict, check_log: Optional[list[dict]] = No
         },
         "events": events_out,
         "explain": {"status": res.status, "solver": res.solver, "n_candidates": res.n_candidates,
-                    "n_found": res.n_found, "target_lo_g": g(res.target.lo), "target_hi_g": g(res.target.hi)},
+                    "n_found": res.n_found, "search_complete": res.search_complete, "all_candidates_shown": complete, "target_lo_g": g(res.target.lo), "target_hi_g": g(res.target.hi)},
         "explanations": exps_out,
         "investigation": inv,
         "narration": narration,

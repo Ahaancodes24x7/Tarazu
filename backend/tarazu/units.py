@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from decimal import ROUND_HALF_EVEN, Decimal, getcontext
+from decimal import ROUND_HALF_EVEN, Decimal, DecimalException, getcontext
 
 getcontext().prec = 40
 
@@ -32,12 +32,13 @@ UNIT_LABELS = {
 
 
 def to_decimal(x) -> Decimal:
-    if isinstance(x, Decimal):
-        return x
-    if isinstance(x, float):
-        # Floats arrive only from JSON; go through repr to avoid binary noise.
-        return Decimal(repr(x))
-    return Decimal(str(x))
+    try:
+        value = x if isinstance(x, Decimal) else Decimal(str(x))
+    except DecimalException as exc:
+        raise ValueError("Expected a decimal number") from exc
+    if not value.is_finite():
+        raise ValueError("Expected a finite decimal number")
+    return value
 
 
 def to_ug(value, unit: str) -> int:
@@ -45,8 +46,12 @@ def to_ug(value, unit: str) -> int:
     unit = unit.lower().strip()
     if unit not in UG_PER_UNIT:
         raise ValueError(f"Unknown unit '{unit}'. Use one of {sorted(UG_PER_UNIT)}")
-    v = to_decimal(value) * UG_PER_UNIT[unit]
-    return int(v.quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+    value = to_decimal(value)
+    factor = UG_PER_UNIT[unit]
+    # Keep integer micrograms exact in SQLite and browser JSON.
+    if abs(value) > Decimal(2**53 - 1) / factor:
+        raise ValueError("Mass exceeds the supported range")
+    return int((value * factor).to_integral_value(rounding=ROUND_HALF_EVEN))
 
 
 def from_ug(ug, unit: str = "g") -> Decimal:

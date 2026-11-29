@@ -45,14 +45,13 @@ from . import explain as explain_mod
 from .explain import Config
 from .harness import (FAULTS, GEN_VERSION, MULTIPLES, PHI, TRUTH_HYP, Run, clean_run, cp_upper, evaluate_run,
                       fault_run)
-from .instrument import U_FINENESS, study
+from .instrument import study
 from .ledger import Event
 from .units import UG_PER_UNIT, to_ug
 
 ENGINE = Path(__file__).resolve().parent
 ENGINE_FILES = ["units.py", "ledger.py", "explain.py", "checks.py", "analysis.py", "wording.py", "instrument.py",
                 "harness.py", "trial.py"]
-DEFAULT_U_MASS_UG = 2000
 THRESHOLD, BUDGET_CHECKS = 0.9, 8
 PHYSICAL = ["F1", "F2", "F3", "F4", "F5", "F6"]  # Phase 2 classes (H1 to H5 and H8)
 SWEEP = ["F1", "F2", "F3", "F5"]
@@ -65,7 +64,7 @@ SHEETS = {
     "runs.csv": ["run_id", "session", "date", "operator", "phase", "task", "metal", "wastage_min_pct",
                  "wastage_max_pct", "pieces_expected", "note"],
     "records.csv": ["run_id", "event_no", "event_type", "value", "unit", "fineness", "scale_id", "assay_method",
-                    "pieces", "document", "timestamp"],
+                    "pieces", "document", "timestamp", "u_fineness"],
     "ground_truth.csv": ["run_id", "true_unrecovered_fine_g", "closed_within_g", "filled_by", "note"],
     "instrument_readings.csv": ["scale_id", "day", "session", "time", "check_weight_g", "reading_g", "tare", "note"],
     "costs.csv": ["check_kind", "rater_role", "rater_id", "minutes", "friction_0_to_5", "note"],
@@ -139,7 +138,7 @@ def instrument(ws: Path, readability_g: str = "0.001") -> dict:
             for r in _read(ws / "instrument_readings.csv")]
     if not rows:
         raise SystemExit("instrument_readings.csv is empty")
-    rep = {"created": _now(), "rule": "u = max(|bias| + 3s, largest deviation, readability)",
+    rep = {"created": _now(), "rule": "u = max(largest observed deviation, readability)",
            "scales": study(rows, to_ug(readability_g, "g"))}
     _json(ws / "instrument_report.json", rep)
     return rep
@@ -237,7 +236,7 @@ def frozen_config(ws: Path) -> dict:
             "enum_budget": explain_mod.ENUM_BUDGET, "threshold": THRESHOLD, "budget_checks": BUDGET_CHECKS,
             "friction_minutes": checks_mod.FRICTION_MINUTES,
             "costs": {k: list(v) for k, v in {**checks_mod.DEFAULT_COSTS, **cost_table(ws)}.items()},
-            "u_mass_ug": u_by_scale(ws), "u_fineness": U_FINENESS}
+            "u_mass_ug": u_by_scale(ws), "u_fineness_source": "recorded assay bound"}
 
 
 def prereg(ws: Path, dev_sessions: list[str]) -> dict:
@@ -261,7 +260,7 @@ def prereg(ws: Path, dev_sessions: list[str]) -> dict:
           f"Development sessions: {', '.join(doc['split']['dev_sessions'])}. All other sessions are test.", "",
           "| Metric | Definition | Pass criterion |", "|---|---|---|"]
     md += [f"| {i} | {m} | {p} |" for i, m, p in CRITERIA]
-    md += ["", f"Decision rule: stop at posterior {THRESHOLD}, at most {BUDGET_CHECKS} checks, abstain otherwise.",
+    md += ["", f"Decision rule: require a unique surviving explanation and positive evidence for every edit. Stop after at most {BUDGET_CHECKS} checks.",
            "", "Commit this file and prereg.json before opening any fault-run result."]
     (ws / "PREREGISTRATION.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     return doc
@@ -278,10 +277,6 @@ def verify(ws: Path) -> list[str]:
 
 
 # -------------------------------------------------------------- loading
-def _u_fin(method: str) -> Decimal:
-    return Decimal(U_FINENESS.get((method or "declared").lower(), U_FINENESS["declared"]))
-
-
 def load_runs(ws: Path) -> dict[str, Run]:
     """Visible records only, as engine events. Malformed runs carry the reason instead."""
     u = u_by_scale(ws)
@@ -303,8 +298,12 @@ def load_runs(ws: Path) -> dict[str, Run]:
                 mass = to_ug(r["value"], r["unit"])
                 if mass <= 0:
                     raise ValueError("weight must be positive")
+                if r["scale_id"] not in u:
+                    raise ValueError("scale is missing a calibration bound")
+                if not r.get("u_fineness"):
+                    raise ValueError("record the assay's fineness uncertainty bound")
                 evs.append(Event(f"{rid}-e{r['event_no']}", rid, r["event_type"], mass, Decimal(r["fineness"]),
-                                 u.get(r["scale_id"], DEFAULT_U_MASS_UG), _u_fin(r["assay_method"]),
+                                 u[r["scale_id"]], Decimal(r["u_fineness"]),
                                  value_original=r["value"], unit_original=r["unit"],
                                  assay_method=r["assay_method"] or "declared", instrument_id=r["scale_id"],
                                  document_id=r["document"], timestamp=r["timestamp"], pieces=int(r["pieces"] or 0),
@@ -739,7 +738,8 @@ def simulate(ws: Path, seed: int = 2026, n_clean: int = 60) -> dict:
         for n, e in enumerate(run.events, 1):
             recs.append({"run_id": rid, "event_no": n, "event_type": e.event_type, "value": e.value_original,
                          "unit": e.unit_original, "fineness": str(e.fineness), "scale_id": "A",
-                         "assay_method": e.assay_method, "pieces": e.pieces, "document": "", "timestamp": e.timestamp})
+                         "assay_method": e.assay_method, "pieces": e.pieces, "document": "", "timestamp": e.timestamp,
+                         "u_fineness": str(e.u_fineness)})
         gt.append({"run_id": rid, "true_unrecovered_fine_g": format(run.true_unrecovered_fine / UG_PER_UNIT["g"], "f"),
                    "closed_within_g": "0.002", "filled_by": "simulator", "note": "SIMULATED"})
         return {e.event_id: n for n, e in enumerate(run.events, 1)}

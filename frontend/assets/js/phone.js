@@ -94,10 +94,6 @@ fetch(`${APP_ORIGIN}/py/manifest.json`, { mode: "no-cors", cache: "no-store" })
   .then(() => { $("#appEngine").disabled = false; })
   .catch(() => {});
 
-if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost") {
-  $("#lan").innerHTML = `On a phone on the same Wi-Fi, open <code>${location.origin}/app.html</code>.`;
-}
-
 addEventListener("resize", fit);
 fit();
 tick();

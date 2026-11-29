@@ -1,12 +1,8 @@
-"""Instrument uncertainty (protocol section 3 and Phase 0 of section 5).
+"""Instrument uncertainty from repeated check-weight readings.
 
-One rule is used everywhere, in the app's calibration screen and in the trial
-analysis, so the interval a karigar sees is the interval the paper reports:
-
-    u = max(|bias| + 3 s, largest observed deviation, readability)
-
-No Gaussian assumption is needed: the bound is the larger of a 3-sigma band
-around the observed bias and the worst reading actually seen.
+The sample maximum of absolute deviations is a one-sided nonparametric
+tolerance limit (Wilks, 1941, doi:10.1214/aoms/1177731788).
+The lower coverage applies to independent readings from the same conditions.
 """
 from __future__ import annotations
 
@@ -15,9 +11,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Iterable, Optional
 
-# Half-width of the fineness interval by assay method (fraction, not per mil).
-U_FINENESS = {"by construction": "0", "fire assay": "0.0005", "xrf": "0.002", "karat meter": "0.003",
-              "declared": "0.003", "touchstone": "0.005"}
+ASSAY_METHODS = ("declared", "fire assay", "xrf", "karat meter", "touchstone")
 
 
 def bound(check_weight_ug: int, readings_ug: list[int], readability_ug: int = 1000) -> dict:
@@ -28,8 +22,9 @@ def bound(check_weight_ug: int, readings_ug: list[int], readability_ug: int = 10
     bias = statistics.fmean(devs)
     sd = statistics.stdev(devs)
     max_dev = max(abs(d) for d in devs)
-    u = int(max(abs(bias) + 3 * sd, max_dev, readability_ug))
-    return {"n": len(devs), "bias_ug": round(bias, 1), "sd_ug": round(sd, 1), "max_dev_ug": max_dev, "u_mass_ug": u}
+    return {"n": len(devs), "bias_ug": round(bias, 1), "sd_ug": round(sd, 1),
+            "max_dev_ug": max_dev, "u_mass_ug": max(max_dev, readability_ug),
+            "coverage_lower95": 0.05 ** (1 / len(devs))}
 
 
 def _slope(xs: list[float], ys: list[float]) -> Optional[float]:

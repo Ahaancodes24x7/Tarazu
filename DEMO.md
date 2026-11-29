@@ -17,16 +17,14 @@ Optional, for a real Android phone: push the code to GitHub, open the repository
 
 ## 2. Ten minutes before
 
-1. **Start with a clean workspace.** Close any running Tarazu window, then rename the old data so the demo starts empty:
-   ```powershell
-   cd D:\OneDrive\Desktop\Tarazu
-   if (Test-Path data\tarazu.sqlite3) { Rename-Item data\tarazu.sqlite3 "tarazu-before-demo.sqlite3" }
-   ```
+1. **Open PowerShell in the Tarazu directory.** Use a fresh data directory for the demo.
 2. **Terminal 1, start Tarazu:**
    ```powershell
+   $env:TARAZU_DATA = Join-Path $env:TEMP ("tarazu-demo-" + [Guid]::NewGuid().ToString("N"))
+   $env:TARAZU_DB = Join-Path $env:TARAZU_DATA "tarazu.sqlite3"
    python run.py
    ```
-   To also show it on a real phone over Wi-Fi, use `$env:HOST="0.0.0.0"; python run.py` instead.
+   To show the app on a separate device, use the offline APK.
 3. **Terminal 2, start the offline phone build:**
    ```powershell
    python tools/serve_app.py
@@ -67,13 +65,8 @@ Click the **▶** button under the board (or press the right arrow key) to go th
 5. **Say:** "Each record is a weight on its pan. The dashed outline is the missing metal."
 6. In the explanations list, click **Preview on balance** on any explanation. "Anyone can see what the balance would look like if this were true. Nothing is recorded and nobody is blamed." Click it again to clear.
 7. Drag the **replay** slider to the left and back. "Step through the records to see where the gap appeared." Click **Back to now** if it shows.
-8. Find the next-check card, click **Record what the check found**, and answer the three checks Tarazu asks for, in this order:
-   - Weigh the scrap and sweepings bag: **nothing extra**
-   - Reweigh Finished return 1 on the second scale: **weight matches entry**
-   - Weigh any item still at the karigar's bench: **item found at bench**
-
-   **Say:** "Three checks instead of a whole checklist. One explanation is left: metal still at the bench."
-9. Click **Record evidence**. In the dialog, type **1.000** as the measured weight and click **Add to the records**. "The fix is added as a new record. Nothing is ever edited or deleted. The balance is now level."
+8. Follow the checks shown on the card. For this example, record that unlogged scrap was found. For other checks, record that the slips, readings, and counts agree.
+9. Once the candidate is supported, select **Record evidence**. For this synthetic example enter **1.000 g**, a **0.002 g** weight bound, **0.916** fineness, and a **0** fineness bound. Select **Add to the records**.
 10. Click **Draft settlement**, then **Sign as jeweller**.
 11. Open the account menu at the top right (the **J** button). Under **Viewing as**, choose **Karigar · Karigar K-01 (demo)**, open the same job and click **Sign as karigar**. "Final only when both sign. The karigar sees exactly the same figures, and only his own jobs."
 
@@ -81,12 +74,12 @@ Click the **▶** button under the board (or press the right arrow key) to go th
 
 1. **Say:** "This is the same workspace at phone size." Click **Worked example case** and scroll inside the phone. Point out the bottom tabs.
 2. Under **Engine**, click **On the phone, offline**. **Say:** "Now the whole engine runs inside the phone itself, with no server and no internet. This is the Android app." Wait a few seconds for it to start, then click **Load sample workshop** inside the phone. The offline version has its own storage, so it starts empty.
-3. *(Optional)* Show the real phone with the APK, or open `http://<laptop address>:8000/app.html` on a phone on the same Wi-Fi.
+3. *(Optional)* Show the real phone with the offline APK.
 
 ### 6:00 Evidence (tab 1)
 
 1. Go back to tab 1 and click the **Evaluation** tab, then **Run**. It takes a few seconds.
-2. **Say:** "On a simulated workshop, labelled as simulated: 0 false alerts on 60 clean jobs, where a plain ledger raised 60. The true cause was in the list in 86 of 87 fault cases. It took 2.9 checks on average against 4.1 for a fixed checklist. The next step is a physical trial with real scales, and the toolkit to run it blind and pre-registered is already in the repository."
+2. Read the generated counts for this seed. Point out detection, whether the first guess was right, correct diagnoses after checks, and how often both causes were found in two-fault cases.
 
 ### 6:45 Close
 
@@ -111,4 +104,4 @@ Click the **▶** button under the board (or press the right arrow key) to go th
 
 ## 6. After the demo
 
-Stop both terminals with Ctrl+C. To get your earlier data back, delete the demo's `data\tarazu.sqlite3` and rename `tarazu-before-demo.sqlite3` back to `tarazu.sqlite3`.
+Stop both terminals with Ctrl+C. The next regular launch can use the existing workshop data directory.

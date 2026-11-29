@@ -213,9 +213,9 @@ let reqSeq = 0;
 async function recompute({ restart = false, quiet = false } = {}) {
   const u = String((+st.u || 0) / 1000);
   const rows = [
-    { event_type: "ISSUE", value: String(st.issue), fineness: st.fin, u_mass_g: u },
-    { event_type: "RETURN_FINISHED", value: String(st.finished), fineness: st.fin, u_mass_g: u, pieces: 1 },
-    { event_type: "RETURN_SCRAP", value: String(st.scrap), fineness: st.fin, u_mass_g: u },
+    { event_type: "ISSUE", value: String(st.issue), fineness: st.fin, u_fineness: "0", u_mass_g: u },
+    { event_type: "RETURN_FINISHED", value: String(st.finished), fineness: st.fin, u_fineness: "0", u_mass_g: u, pieces: 1 },
+    ...(Number(st.scrap) > 0 ? [{ event_type: "RETURN_SCRAP", value: String(st.scrap), fineness: st.fin, u_fineness: "0", u_mass_g: u }] : []),
   ].filter(r => +r.value > 0);
   const seq = ++reqSeq;
   if (!(+st.issue > 0)) { offline(T("needIssue")); return; }

@@ -39,6 +39,7 @@ Every number in the paper comes from `results.json` of the physical trial, produ
 | Exact binomial intervals | C. J. Clopper and E. S. Pearson, "The use of confidence or fiducial limits illustrated in the case of the binomial", *Biometrika* 26(4), 1934 |
 | Rule of three for zero events | J. A. Hanley and A. Lippman-Hand, "If nothing goes wrong, is everything all right?", *JAMA* 249(13), 1983 |
 | Information acquisition by language models | QuestBench (cited by the protocol for one-question tasks; confirm the exact citation) |
+| Distribution-free tolerance limits | S. S. Wilks, “Determination of Sample Sizes for Setting Tolerance Limits,” *Annals of Mathematical Statistics* 12(1), 1941 ([DOI](https://doi.org/10.1214/aoms/1177731788)) |
 | Measurement uncertainty | JCGM 100:2008, *Evaluation of measurement data: Guide to the expression of uncertainty in measurement* (GUM) |
 
 ## Answers to the objections reviewers will raise

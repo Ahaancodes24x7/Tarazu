@@ -1,7 +1,7 @@
-fastapi>=0.110
-uvicorn>=0.29
+fastapi>=0.165.0
+uvicorn>=0.55.0
 pydantic>=2.6
-python-multipart>=0.0.9
+python-multipart>=0.0.34
 ortools>=9.10
 # development
 pytest>=8

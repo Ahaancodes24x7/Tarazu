@@ -21,7 +21,7 @@ from .explain import Config, Edit, explain
 from .ledger import Event, compute_balance, effective_ledger
 from .units import UG_PER_UNIT, to_ug
 
-GEN_VERSION = "sim-v1"
+GEN_VERSION = "sim-v2"
 SIGMA_UG = 600  # scale repeatability (1 s.d.), from a typical Phase 0 study
 U_MASS_UG = 2000  # interval half-width used by Tarazu (about 3.3 sigma)
 PHI = Decimal("0.925")
@@ -82,7 +82,8 @@ def gen_physical(rng: random.Random, idx: int, tola_issue: bool = False) -> tupl
         parts.append(s)
         total += s.mass_ug
         fine_total += Decimal(s.mass_ug) * SOLDER_PHI
-    mix_phi = (fine_total / total).quantize(Decimal("0.0001"))
+    true_mix_phi = fine_total / total
+    mix_phi = true_mix_phi.quantize(Decimal("0.0001"))
     loss = {"cut_file": (0.004, 0.012), "solder": (0.002, 0.008), "polish": (0.001, 0.006)}[task]
     lf = rng.uniform(*loss)
     rec = rng.uniform(0.97, 0.995)
@@ -101,7 +102,7 @@ def gen_physical(rng: random.Random, idx: int, tola_issue: bool = False) -> tupl
     parts.append(Piece("RETURN_SCRAP", scrap_ug, mix_phi))
     job = {"metal": "silver", "wastage_min_pct": "0", "wastage_max_pct": str(BAND_MAX_PCT),
            "pieces_expected": n, "simulated": True, "task": task}
-    return parts, job, Decimal(unrec_ug) * mix_phi, task
+    return parts, job, Decimal(unrec_ug) * true_mix_phi, task
 
 
 def to_events(rng: random.Random, run_id: str, parts: list[Piece]) -> list[Event]:
@@ -184,15 +185,16 @@ def fault_run(seed: int, idx: int, fault: str, multiple: Optional[float] = None)
     elif fault == "F4":
         target_part = rng.choice(finished)
         cu = rng.randint(200_000, 1_000_000)  # copper added without telling the analyst
-        fine = Decimal(target_part.mass_ug) * target_part.phi
         target_part.mass_ug += cu
         target_part.recorded_ug = _read(rng, target_part.mass_ug)
         # slip still says the mix fineness; the true fineness is lower
-        _ = fine
     elif fault == "F5":
         target_part = rng.choice(finished + [scrap])
         off = size or rng.randint(50_000, 300_000)
-        target_part.recorded_ug = _read(rng, target_part.mass_ug, off * rng.choice([-1, 1]) if not size else off)
+        offset = off * rng.choice([-1, 1]) if not size else off
+        reading = _read(rng, target_part.mass_ug, offset)
+        # Reflect offsets that would make a recorded positive weighing impossible.
+        target_part.recorded_ug = reading if reading >= 1000 else reading - 2 * offset
     elif fault == "F6":
         target_part = rng.choice(finished)
         stone = rng.randint(50_000, 500_000)
@@ -287,8 +289,7 @@ def evaluate_run(run: Run, cfg: Config = FAST, policies=("best", "fixed", "rando
     bal = compute_balance(eff, run.job["wastage_min_pct"], run.job["wastage_max_pct"])
     res = explain(eff, bal, cfg, int(run.job.get("pieces_expected") or 0))
     scored = [x for x in res.explanations if not x.last_resort]
-    raw_lo = bal.residual.lo + bal.loss_band.hi
-    raw_hi = bal.residual.hi + bal.loss_band.lo
+    complete = res.search_complete and res.n_found == len(scored)
     out = {
         "run_id": run.run_id, "fault": run.fault, "magnitude": run.magnitude, "task": run.task,
         "detected": bal.verdict != "balanced", "verdict": bal.verdict,
@@ -299,7 +300,7 @@ def evaluate_run(run: Run, cfg: Config = FAST, policies=("best", "fixed", "rando
         "dev_from_agreed_ug": float(abs(bal.raw - bal.loss_band.hi)),
         "halfwidth_ug": float(bal.residual.width / 2),
         "interval_covers_truth": (None if run.true_unrecovered_fine is None
-                                  else raw_lo <= run.true_unrecovered_fine <= raw_hi),
+                                  else bal.raw_interval.contains(run.true_unrecovered_fine)),
         "n_expl": len(scored),
     }
     if run.fault and scored:
@@ -310,7 +311,7 @@ def evaluate_run(run: Run, cfg: Config = FAST, policies=("best", "fixed", "rando
         checks = build_checks(scored, eff, costs)
         first = None
         for pol in policies:
-            sim = simulate(scored, checks, truth_edits, pol, threshold, budget_checks, rng=random.Random(seed))
+            sim = simulate(scored, checks, truth_edits, pol, threshold, budget_checks, rng=random.Random(seed), complete=complete)
             out[f"sim_{pol}"] = {
                 "status": sim["status"], "checks": sim["checks"], "minutes": sim["minutes"],
                 "correct": bool(sim["best"] is not None and sim["status"] == "resolved"
@@ -319,7 +320,7 @@ def evaluate_run(run: Run, cfg: Config = FAST, policies=("best", "fixed", "rando
                                         and not _matches(sim["best"].edits, run.truth)),
             }
         from .checks import advise
-        adv = advise(scored, checks, set(), threshold, budget_checks)
+        adv = advise(scored, checks, set(), threshold, budget_checks, complete=complete)
         first = adv.check.kind if adv.check else None
         out["first_check"] = first
         out["first_status"] = adv.status
@@ -389,13 +390,11 @@ def run_suite(seed: int = 2026, n_clean: int = 60, n_dev: int = 40, n_per_fault:
 
     # F10: two faults on different events
     pair_eval = []
-    rng = random.Random(seed)
     combos = [("F2", "F7"), ("F8", "F5"), ("F3", "F6"), ("F1", "F7"), ("F2", "F4"), ("F8", "F7")]
     for i in range(n_pairs):
         a, b = combos[i % len(combos)]
         ra = fault_run(seed + 99, i, a)
-        rb_proto = fault_run(seed + 99, i, b)
-        pair_eval.append(_combine_pair(ra, rb_proto, rng, i, seed))
+        pair_eval.append(_combine_pair(ra, b, i))
 
     # checks to resolution: best vs fixed vs random on detected & covered single faults
     pool = [r for r in faults_eval if r["detected"] and r.get("covered")]
@@ -428,15 +427,23 @@ def run_suite(seed: int = 2026, n_clean: int = 60, n_dev: int = 40, n_per_fault:
         "interval_coverage": interval_cov,
         "per_class": per_class,
         "sweep": sweep,
+        "detection": _rate(faults_eval, "detected"),
         "coverage": coverage,
         "single_best_guess": top1,
+        "end_to_end_localisation": _rate(faults_eval, "covered"),
+        "end_to_end_resolution": {
+            "k": sum(r.get("sim_best", {}).get("correct", False) for r in faults_eval),
+            "n": len(faults_eval),
+        },
         "checks": checks_cmp,
         "abstention": {"k": abst_ok, "n": len(amb)},
         "pairs": {
             "n": len(pair_eval),
             "both_listed": sum(p["both"] for p in pair_eval),
             "one_listed": sum(p["one"] for p in pair_eval),
-            "abstained_or_asked": sum(p["safe"] for p in pair_eval),
+            "abstained_or_asked": sum(p["unresolved"] for p in pair_eval),
+            "resolved_both": sum(p["resolved_both"] for p in pair_eval),
+            "valid_pairs": sum(p["valid_pair"] for p in pair_eval),
             "confident_wrong": sum(p["wrong"] for p in pair_eval),
         },
         "latency": lat,
@@ -446,19 +453,16 @@ def run_suite(seed: int = 2026, n_clean: int = 60, n_dev: int = 40, n_per_fault:
     }
 
 
-def _combine_pair(ra: Run, rb: Run, rng, i, seed) -> dict:
-    """Apply fault B's record-level effect on top of run A when the events line up, else score A+B jointly."""
-    # Rebuild: take A's events and, for record faults, inject B's style directly.
+def _combine_pair(ra: Run, bfault: str, i: int) -> dict:
+    """Inject a second fault into an independent record of the first fault run."""
     evs = list(ra.events)
     truth = list(ra.truth)
-    bfault = rb.fault
-    if bfault in ("F7",):
+    if bfault == "F7":
         cand = [e for e in evs if e.event_type in ("RETURN_FINISHED", "RETURN_SCRAP", "ISSUE")
                 and not any(t[1] == e.event_id for t in truth)]
         for e in cand:
             v = e.value_original
-            idx = [j for j in range(len(v) - 1) if v[j].isdigit() and v[j + 1].isdigit() and v[j] != v[j + 1]
-                   and j < (v.index(".") if "." in v else len(v)) - 1]
+            idx = [j for j in range(len(v) - 1) if v[j].isdigit() and v[j + 1].isdigit() and v[j] != v[j + 1]]
             if idx:
                 j = idx[0]
                 c = list(v)
@@ -499,18 +503,16 @@ def _combine_pair(ra: Run, rb: Run, rng, i, seed) -> dict:
     scored = [x for x in res.explanations if not x.last_resort]
     both = any(_matches(x.edits, truth) for x in scored)
     one = any(any(_matches(x.edits, [t]) for t in truth) for x in scored)
-    safe = wrong = False
-    if scored:
-        checks = build_checks(scored, eff)
-        sim = simulate(scored, checks, _truth_edits(truth), "best", rng=random.Random(i))
-        if sim["status"] in ("abstain", "unexplained"):
-            safe = True
-        elif sim["best"] is not None:
-            if any(_matches(sim["best"].edits, [t]) for t in truth):
-                safe = True  # resolves one real fault; re-running after the correction finds the other
-            else:
-                wrong = True
-    return {"both": both, "one": one, "safe": safe, "wrong": wrong}
+    if len(truth) != 2:
+        return {"valid_pair": False, "both": False, "one": False, "unresolved": False,
+                "resolved_both": False, "wrong": False}
+    complete = res.search_complete and res.n_found == len(scored)
+    checks = build_checks(scored, eff)
+    sim = simulate(scored, checks, _truth_edits(truth), "best", rng=random.Random(i), complete=complete)
+    resolved = sim["status"] == "resolved"
+    correct = resolved and _matches(sim["best"].edits, truth)
+    return {"valid_pair": True, "both": both, "one": one, "unresolved": not resolved,
+            "resolved_both": correct, "wrong": resolved and not correct}
 
 
 def latency_probe() -> dict:
@@ -528,8 +530,14 @@ def latency_probe() -> dict:
                          pieces=1, simulated=True))
     evs.append(Event("lat-s", jid, "RETURN_SCRAP", 900_000, PHI, U_MASS_UG, 0, value_original="0.900",
                      simulated=True))
-    t0 = time.perf_counter()
-    rep = analyse(evs, {"metal": "silver", "wastage_min_pct": "0", "wastage_max_pct": "0.05"})
-    ms = (time.perf_counter() - t0) * 1000
-    return {"events": len(evs), "ms": round(ms, 1), "solver": rep["explain"]["solver"],
+    job = {"metal": "silver", "wastage_min_pct": "0", "wastage_max_pct": "0.05"}
+    timings = []
+    for _ in range(5):
+        t0 = time.perf_counter()
+        rep = analyse(evs, job)
+        timings.append((time.perf_counter() - t0) * 1000)
+    ms = statistics.median(timings[1:])
+    return {"events": len(evs), "ms": round(ms, 1), "first_ms": round(timings[0], 1),
+            "warm_samples_ms": [round(value, 1) for value in timings[1:]],
+            "solver": rep["explain"]["solver"], "search_complete": rep["explain"]["search_complete"],
             "explanations": rep["explain"]["n_found"], "under_2s": ms < 2000}

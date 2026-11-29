@@ -19,8 +19,8 @@ from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Optional
 
-from .ledger import ZERO, Balance, EffectiveEvent, Interval, fine_interval
-from .units import UG_PER_UNIT, to_decimal, to_ug
+from .ledger import ONE, ZERO, Balance, EffectiveEvent, Interval, fine_point
+from .units import UG_PER_UNIT, to_ug
 
 # OR-Tools is optional and only needed for very large searches. Importing it pulls in pandas and
 # numpy (over a second), so it is found here but imported only when a search needs it.
@@ -48,13 +48,8 @@ GLOBAL_HYPS = {"H1", "H2", "H3"}
 @dataclass
 class Config:
     priors: dict = field(default_factory=lambda: {h: 1.0 for h in HYPOTHESES if h != "H9"})
-    scrap_max_pct: Decimal = Decimal("15")  # unlogged scrap at most 15% of issued fine
-    fineness_max_shift: Decimal = Decimal("0.08")
-    misread_pct: Decimal = Decimal("1.0")  # H5 bound: 1% of the mass ...
-    misread_u_multiple: int = 25  # ... or 25x the scale half-width, whichever is larger
-    stone_max_pct: Decimal = Decimal("30")
     max_set_size: int = 3
-    max_explanations: int = 40
+    max_explanations: int = 128
     use_cpsat: bool = True
 
 
@@ -122,13 +117,15 @@ def transcription_candidates(value_original: str, unit: str) -> list[tuple[str, 
         dv = Decimal(v)
     except Exception:
         return []
+    if not dv.is_finite() or not -30 <= dv.as_tuple().exponent <= 30 or len(v) > 64:
+        return []
     cands: dict[tuple[str, str], str] = {}
-    for t in _transpositions(v):
+    for t in sorted(_transpositions(v)):
         cands[(t, unit)] = f"digits swapped: {v} → {t}"
     for factor, why in ((Decimal(10), "decimal point shifted"), (Decimal("0.1"), "decimal point shifted")):
         nv = (dv * factor).normalize()
         cands.setdefault((format(nv, "f"), unit), f"{why}: {v} → {format(nv, 'f')}")
-    for u2 in ("g", "masha", "tola", "ratti"):
+    for u2 in UG_PER_UNIT:
         if u2 != unit:
             cands.setdefault((v, u2), f"unit: {v} {unit} is really {v} {u2}")
     if unit == "g" and dv > 0 and (dv % 10 == 0):
@@ -148,47 +145,30 @@ def transcription_candidates(value_original: str, unit: str) -> list[tuple[str, 
 def fineness_candidates(phi: Decimal) -> list[tuple[Decimal, str]]:
     s = format(phi.normalize(), "f")
     out = []
-    for t in _transpositions(s):
+    for t in sorted(_transpositions(s)):
         d = Decimal(t)
-        if Decimal("0.5") <= d <= 1 and d != phi:
+        if ZERO <= d <= ONE and d != phi:
             out.append((d, f"fineness digits swapped: {s} → {t}"))
     return out
 
 
 # ------------------------------------------------------------ candidate edits
-def candidate_edits(eff: list[EffectiveEvent], bal: Balance, cfg: Config,
+def candidate_edits(eff: list[EffectiveEvent], bal: Balance,
                     pieces_expected: int = 0) -> list[Edit]:
     live = [ee for ee in eff if not ee.voided]
-    fin = bal.fine_in
-    raw_hi =bal.in_interval.hi - bal.out_interval.lo + max(bal.fine_deduct, ZERO)
-    room = max(raw_hi, ZERO)  # physical cap: outputs can't exceed inputs
+    room = max(bal.raw_interval.hi, ZERO)
     edits: list[Edit] = []
 
-    # H1 unlogged finished piece
     finished = [ee for ee in live if ee.event.event_type == "RETURN_FINISHED"]
     returned_pieces = sum(max(ee.event.pieces, 1 if ee.event.mass_ug else 0) for ee in finished)
-    h1_allowed = not (pieces_expected and returned_pieces >= pieces_expected)
-    if h1_allowed and room > 0:
-        pieces_fine = sum((Decimal(ee.event.mass_ug) * ee.event.fineness for ee in finished), ZERO)
-        n = sum(max(ee.event.pieces, 1) for ee in finished)
-        if n >= 3 and pieces_fine > 0:
-            # enough returned pieces to know what a typical piece weighs
-            avg = pieces_fine / n
-            k = max(pieces_expected - returned_pieces, 1) if pieces_expected else 1
-            lo_f, hi_f = avg * Decimal("0.5"), min(avg * Decimal("1.5") * k, room)
-        else:
-            lo_f, hi_f = ZERO, room
-        if hi_f > lo_f:
-            edits.append(Edit("H1", "H1", None, -hi_f, -lo_f, False,
-                              detail=_det(piece_fine_lo=lo_f, piece_fine_hi=hi_f)))
-    # H2 unlogged scrap
-    smax = min(fin * cfg.scrap_max_pct / 100, room)
-    if smax > 0:
-        edits.append(Edit("H2", "H2", None, -smax, ZERO, False, detail=_det(scrap_fine_max=smax)))
-    # H3 work in progress
     if room > 0:
-        edits.append(Edit("H3", "H3", None, -room, ZERO, False, detail=_det(wip_fine_max=room)))
+        if not pieces_expected or returned_pieces < pieces_expected:
+            edits.append(Edit("H1", "H1", None, -room, ZERO, False))
+        edits.append(Edit("H2", "H2", None, -room, ZERO, False))
+        edits.append(Edit("H3", "H3", None, -room, ZERO, False))
 
+    # Use the recorded workshop scale for possible gross mass corrections.
+    gross_envelope = sum(ee.event.mass_ug + ee.event.u_mass_ug for ee in live)
     by_type_mass: dict[tuple, list[EffectiveEvent]] = {}
     for ee in live:
         e = ee.event
@@ -198,20 +178,14 @@ def candidate_edits(eff: list[EffectiveEvent], bal: Balance, cfg: Config,
         if m <= 0:
             continue
         # H4 fineness differs (precious events only, not stone deductions)
-        if ee.kind != "deduct" and phi >= Decimal("0.5"):
-            d_lo = max(-cfg.fineness_max_shift, Decimal("0.5") - phi)
-            d_hi = min(cfg.fineness_max_shift, Decimal(1) - phi)
-            if d_hi > d_lo:
-                a, b = s * m * d_lo, s * m * d_hi
-                edits.append(Edit(f"H4:{e.event_id}", "H4", e.event_id, min(a, b), max(a, b), False,
-                                  "fineness", _det(fineness=phi)))
-        # H5 misread / drift
-        bound = max(m * cfg.misread_pct / 100, Decimal(e.u_mass_ug * cfg.misread_u_multiple))
-        bound = min(bound, m)
-        if bound > 0 and phi > 0:
-            eff_b = bound * phi
-            edits.append(Edit(f"H5:{e.event_id}", "H5", e.event_id, -eff_b, eff_b, False, "mass",
-                              _det(max_shift_ug=bound)))
+        if ee.kind != "deduct":
+            a, b = s * m * -phi, s * m * (ONE - phi)
+            edits.append(Edit(f"H4:{e.event_id}", "H4", e.event_id, min(a, b), max(a, b), False,
+                              "fineness", _det(fineness=phi)))
+        # A reweigh ranges from zero to the observed scale of the job.
+        if phi > 0:
+            a, b = s * (ONE - m) * phi, s * (gross_envelope - m) * phi
+            edits.append(Edit(f"H5:{e.event_id}", "H5", e.event_id, min(a, b), max(a, b), False, "mass"))
         # H6 transcription / unit on mass
         for nv, nu, ug, why in transcription_candidates(e.value_original, e.unit_original):
             if ug == e.mass_ug:
@@ -228,7 +202,7 @@ def candidate_edits(eff: list[EffectiveEvent], bal: Balance, cfg: Config,
                                   _det(new_fineness=nphi, reason=why)))
         # H8 stones not deducted (finished returns only)
         if e.event_type == "RETURN_FINISHED" and phi > 0:
-            smax_e = m * cfg.stone_max_pct / 100 * phi
+            smax_e = m * phi
             edits.append(Edit(f"H8:{e.event_id}", "H8", e.event_id, ZERO, smax_e, False, "mass",
                               _det(stone_fine_max=smax_e)))
         by_type_mass.setdefault((e.event_type, phi), []).append(ee)
@@ -244,8 +218,7 @@ def candidate_edits(eff: list[EffectiveEvent], bal: Balance, cfg: Config,
                     continue
                 if a.document_id and b.document_id and a.document_id != b.document_id:
                     continue  # two distinct slip photos: genuine, never a duplicate
-                fi = fine_interval(a)
-                d = -_sign(later) * fi.mid
+                d = -_sign(later) * fine_point(a)
                 evidence = "same slip photo" if a.document_id and a.document_id == b.document_id else "no photos to tell them apart"
                 edits.append(Edit(f"H7:{a.event_id}", "H7", a.event_id, d, d, True, "",
                                   _det(duplicate_of=b.event_id, evidence=evidence)))
@@ -282,7 +255,7 @@ def _fit(es, target: Interval) -> float:
     if ov < 0:
         return 0.0
     # uniform prior on the effect over its range: chance it lands in the window
-    return float(max(ov, Decimal("1e-9")) / w)
+    return float(ov / w)
 
 
 def _point_effect(es, target: Interval) -> Decimal:
@@ -400,7 +373,7 @@ def minimal_sets_cpsat(cands: list[Edit], target: Interval, cfg: Config,
         w.append(int(round(-math.log(p) * 100)))
     model.Minimize(100000 * size + sum(wi * xi for wi, xi in zip(w, x)))
     solver = cp_model.CpSolver()
-    solver.parameters.num_workers = 4
+    solver.parameters.num_workers = 1
     budget = time_limit_s
     found = 0
     while found < limit and budget > 0.02:
@@ -428,6 +401,7 @@ class ExplainResult:
     n_candidates: int
     n_found: int
     solver: str
+    search_complete: bool = True
 
 
 def explain(eff: list[EffectiveEvent], bal: Balance, cfg: Optional[Config] = None,
@@ -436,15 +410,20 @@ def explain(eff: list[EffectiveEvent], bal: Balance, cfg: Optional[Config] = Non
     target = Interval(-bal.residual.hi, -bal.residual.lo)  # effect needed so 0 ∈ R'
     if bal.verdict == "balanced":
         return ExplainResult("balanced", target, [], 0, 0, "none")
-    cands = candidate_edits(eff, bal, cfg, pieces_expected)
+    cands = candidate_edits(eff, bal, pieces_expected)
     # Exhaustive enumeration is exact and complete, and faster than CP-SAT until the search
     # space is very large; it is also the only option where OR-Tools is absent (the app).
-    if cfg.use_cpsat and HAVE_CPSAT and _search_size(cands, target, cfg.max_set_size) > ENUM_BUDGET:
-        sets = minimal_sets_cpsat(cands, target, cfg)
-        solver = "enumeration + CP-SAT"
-    else:
+    combinations = _search_size(cands, target, cfg.max_set_size)
+    search_complete = combinations <= ENUM_BUDGET
+    if search_complete:
         sets = minimal_sets_bruteforce(cands, target, cfg.max_set_size)
         solver = "exhaustive enumeration"
+    elif cfg.use_cpsat and HAVE_CPSAT:
+        sets = minimal_sets_cpsat(cands, target, cfg)
+        solver = "enumeration + bounded CP-SAT"
+    else:
+        sets = [(e,) for e in cands if feasible((e,), target)]
+        solver = "single-edit search"
     n_slots: dict[str, int] = {}
     for e in cands:
         n_slots[e.hyp] = n_slots.get(e.hyp, 0) + 1
@@ -462,12 +441,12 @@ def explain(eff: list[EffectiveEvent], bal: Balance, cfg: Optional[Config] = Non
             for neg, _n, _k, s_ in ranked]
     total = sum(x.score for x in exps)
     for x in exps:
-        x.prob = (x.score / total) if total > 0 else 0.0
+        x.prob = (x.score / total) if total > 0 else 1 / len(exps)
     status = "explained" if exps else "unresolved"
     if bal.verdict == "unaccounted":
         # H9 is offered only as a last resort, never as a scored explanation.
         exps.append(Explanation((), 0.0, ZERO, 0.0, last_resort=True))
-    return ExplainResult(status, target, exps, len(cands), n_found, solver)
+    return ExplainResult(status, target, exps, len(cands), n_found, solver, search_complete)
 
 
 def apply_edit_preview(edit: Edit, effect: Decimal, eff: list[EffectiveEvent]) -> dict:

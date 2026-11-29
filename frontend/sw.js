@@ -1,5 +1,5 @@
 // Offline shell: the app opens with no signal; records are queued by api.js and synced later.
-const CACHE = "tarazu-shell-v8";
+const CACHE = "tarazu-shell-v9";
 const FONTS = "tarazu-fonts-v1"; // web fonts are cached after first load so typography survives offline
 const SHELL = ["/", "/index.html", "/app", "/app.html", "/demo.html", "/phone.html", "/manifest.webmanifest", "/assets/img/tarazu.svg",
   "/assets/css/fonts.css", "/assets/css/base.css", "/assets/css/landing.css", "/assets/css/app.css", "/assets/css/chalk.css", "/assets/css/tour.css", "/assets/css/motion.css", "/assets/css/phone.css", "/assets/js/phone.js",
@@ -8,7 +8,7 @@ const SHELL = ["/", "/index.html", "/app", "/app.html", "/demo.html", "/phone.ht
 
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(
-  caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== FONTS).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+  caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith("tarazu-") && k !== CACHE && k !== FONTS).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 
 self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
@@ -23,15 +23,7 @@ self.addEventListener("fetch", e => {
     return;
   }
   if (url.origin !== location.origin) return;
-  if (url.pathname.startsWith("/api/")) {
-    // network first; keep the last good answer for reading while offline
-    e.respondWith(fetch(e.request).then(r => {
-      const copy = r.clone();
-      if (r.ok) caches.open(CACHE).then(c => c.put(e.request, copy));
-      return r;
-    }).catch(() => caches.match(e.request).then(r => r || new Response(JSON.stringify({ detail: "offline" }), { status: 503, headers: { "Content-Type": "application/json" } }))));
-    return;
-  }
+  if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return;
   e.respondWith(fetch(e.request).then(r => {
     const copy = r.clone();
     if (r.ok) caches.open(CACHE).then(c => c.put(e.request, copy));

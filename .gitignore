@@ -32,3 +32,7 @@ mobile/android/capacitor-cordova-android-plugins/
 
 # Trial workspaces hold participant data: keep them in a separate private repository
 trial-*/
+
+# Files excluded from Git
+Tarazu_Mentor_Pitch.pdf
+Tarazu_Project_Video.mp4

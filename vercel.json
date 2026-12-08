@@ -1,8 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "python3 -m pip install --quiet uv",
-  "buildCommand": "python3 -m uv run --no-project --python 3.12 tools/build_mobile.py",
+  "installCommand": "command -v uv || (curl -LsSf https://astral.sh/uv/install.sh | sh)",
+  "buildCommand": "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\" && uv run --no-project --python 3.12 tools/build_mobile.py",
   "outputDirectory": "mobile/www",
   "cleanUrls": false,
   "headers": [
